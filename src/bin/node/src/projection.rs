@@ -527,6 +527,28 @@ impl Projection {
         })
     }
 
+    /// State root recorded in the verified block header at `height`, if that
+    /// block is archived. Mirrors the standalone indexer's `state_root_at`.
+    pub async fn state_root_at(&self, height: u64) -> Result<Option<StateRoot>> {
+        let height =
+            i64::try_from(height).map_err(|_| Error::Validation("invalid height".into()))?;
+        let client = self.client.lock().await;
+        let row = client
+            .query_opt(
+                "SELECT block FROM verified_blocks WHERE chain=$1 AND height=$2",
+                &[&self.chain, &height],
+            )
+            .await
+            .map_err(db)?;
+        match row {
+            Some(row) => {
+                let block: Block = decode(row.get::<_, &[u8]>(0))?;
+                Ok(Some(block.header.state_root))
+            }
+            None => Ok(None),
+        }
+    }
+
     /// Expose archive metadata, never the archived transaction or proof bytes.
     pub async fn lookup(&self, kind: &str, key: &str) -> Result<Vec<(String, String)>> {
         let invalid = || Error::Validation("invalid explorer lookup".into());

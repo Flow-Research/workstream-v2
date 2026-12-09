@@ -44,6 +44,22 @@ and wallets. It is a **read/forward** boundary, never an authority:
 | GET | `/v1/events` | Projection event page |
 | GET | `/v1/openapi.json` | OpenAPI 3.1 document |
 
+## Proof mode (dev vs real receipts)
+
+A receipt status of `Verified` says the node's verifier accepted the block;
+it does **not** by itself say a real zkVM proof was generated. `/v1/chain`
+and `/v1/receipt` therefore also carry `proof_mode`:
+
+- `simulated` — the node runs the in-memory development backend
+  (`profile=dev`, `real_receipts=false` in service logs). No real zkVM
+  proof exists for these receipts, and the explorer shows a
+  **Simulated proof (dev)** badge with the same note on receipt pages.
+- `real` — the node proves through the RISC Zero guest selected by the
+  runtime profile (`testnet`/`production`).
+
+Clients must check `proof_mode` (equivalently, `real_receipts` is true
+only for `real`) before describing a receipt as a real proof.
+
 ## Client generation
 
 `crates/workstream-api/client/openapi.json` is emitted from the Rust

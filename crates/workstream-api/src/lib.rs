@@ -17,7 +17,7 @@ pub mod workspace;
 
 pub use backend::Backend;
 pub use contract::{
-    ApiErrorBody, ChainData, Envelope, ErrorCode, PageData, ReceiptData, RequestMeta, SessionData,
-    SubmitData, SubmitRequest, API_VERSION,
+    ApiErrorBody, ChainData, Envelope, ErrorCode, PageData, ProofMode, ReceiptData, RequestMeta,
+    SessionData, SubmitData, SubmitRequest, API_VERSION,
 };
 pub use server::{load_tls_config, router, serve_tls, ApiConfig, ApiState, TlsListener};

@@ -736,6 +736,7 @@ pub async fn serve_tls<B: Backend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::ProofMode;
     use async_trait::async_trait;
     use axum::body::{to_bytes, Body};
     use serde_json::Value;
@@ -745,6 +746,7 @@ mod tests {
     struct FakeBackend {
         heights: Arc<Mutex<(u64, u64)>>,
         chain_stale: bool,
+        proof_mode: ProofMode,
     }
 
     impl FakeBackend {
@@ -752,7 +754,13 @@ mod tests {
             Self {
                 heights: Arc::new(Mutex::new((read, indexed))),
                 chain_stale: stale,
+                proof_mode: ProofMode::Simulated,
             }
+        }
+
+        fn with_proof_mode(mut self, proof_mode: ProofMode) -> Self {
+            self.proof_mode = proof_mode;
+            self
         }
     }
 
@@ -763,6 +771,9 @@ mod tests {
         }
         fn network(&self) -> String {
             "1".into()
+        }
+        fn proof_mode(&self) -> ProofMode {
+            self.proof_mode
         }
         async fn heights(&self) -> (u64, u64) {
             *self.heights.lock().unwrap()
@@ -779,6 +790,7 @@ mod tests {
                 tx_hash: tx_hash.into(),
                 status: "Verified".into(),
                 height: Some(1),
+                proof_mode: self.proof_mode,
             })
         }
         async fn chain(&self) -> Result<ChainData, ApiErrorBody> {
@@ -790,6 +802,7 @@ mod tests {
                 indexed_height: indexed,
                 lag: read.saturating_sub(indexed),
                 stale: self.chain_stale,
+                proof_mode: self.proof_mode,
             })
         }
         async fn page(
@@ -877,6 +890,70 @@ mod tests {
         let body = json_body(response).await;
         assert_eq!(body["error"]["code"], "UNAUTHORIZED");
         assert!(body["data"].is_null());
+    }
+
+    #[tokio::test]
+    async fn proof_mode_is_disclosed_on_chain_receipt_and_explorer() {
+        for (mode, expected) in [
+            (ProofMode::Simulated, "simulated"),
+            (ProofMode::Real, "real"),
+        ] {
+            let backend = FakeBackend::new(5, 5, false).with_proof_mode(mode);
+            let mut config = test_config();
+            config.explorer = true;
+            let state = ApiState::new(backend, config);
+            let app = router(state.clone());
+            let token = issue_session(&app).await;
+            let auth = |uri: &'static str| {
+                Request::builder()
+                    .uri(uri)
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap()
+            };
+
+            let response = app.clone().oneshot(auth("/v1/chain")).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = json_body(response).await;
+            assert_eq!(body["data"]["proof_mode"], expected);
+
+            let receipt_uri = format!("/v1/receipt?tx_hash={}", "a".repeat(64));
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(receipt_uri)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = json_body(response).await;
+            assert_eq!(body["data"]["proof_mode"], expected);
+            assert_eq!(body["data"]["status"], "Verified");
+
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/explorer")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let html = String::from_utf8(bytes.to_vec()).unwrap();
+            if mode.real_receipts() {
+                assert!(html.contains("Real zkVM proofs"), "{html}");
+                assert!(!html.contains("Simulated proof (dev)"), "{html}");
+            } else {
+                assert!(html.contains("Simulated proof (dev)"), "{html}");
+            }
+        }
     }
 
     #[tokio::test]

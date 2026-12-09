@@ -51,11 +51,17 @@ async fn results<B: Backend>(backend: &B, q: &Search) -> Result<String, ApiError
         }
         "receipt" if hash(&q.key) => {
             let r = backend.receipt(&q.key).await?;
+            let proof_note = if r.proof_mode.real_receipts() {
+                "Proof mode: real zkVM proof"
+            } else {
+                "Proof mode: simulated (dev) — no real zkVM proof was generated"
+            };
             write!(
                 html,
-                "<h2>Transaction receipt</h2><p>{}</p><strong>{}</strong>",
+                "<h2>Transaction receipt</h2><p>{}</p><strong>{}</strong><p>{}</p>",
                 text(&r.tx_hash),
-                text(&r.status)
+                text(&r.status),
+                proof_note
             )
             .unwrap();
             if let Some(h) = r.height {
@@ -116,7 +122,12 @@ pub(super) async fn view<B: Backend>(
             .into(),
         ),
     };
-    (status,Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chain register · WorkStream</title><link rel="stylesheet" href="/explorer.css"><main><header>WORKSTREAM / PUBLIC REGISTER</header><h1>Chain register</h1><aside>Verified height <b>{verified}</b> · Indexed height <b>{indexed}</b> · {freshness}</aside><form action="/explorer"><label>Index <select name="kind"><option value="receipt">Transaction</option><option>block</option><option>account</option><option>task</option></select></label> <label>Hash or block height <input name="key" required maxlength="66"></label> <button>Look up</button></form><section>{content}</section><footer><a href="/explorer">Receipt history</a> · Read-only local archive</footer></main></html>"#))).into_response()
+    let proof_badge = if s.backend.proof_mode().real_receipts() {
+        " · Real zkVM proofs"
+    } else {
+        " · <strong>Simulated proof (dev)</strong>"
+    };
+    (status,Html(format!(r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chain register · WorkStream</title><link rel="stylesheet" href="/explorer.css"><main><header>WORKSTREAM / PUBLIC REGISTER</header><h1>Chain register</h1><aside>Verified height <b>{verified}</b> · Indexed height <b>{indexed}</b> · {freshness}{proof_badge}</aside><form action="/explorer"><label>Index <select name="kind"><option value="receipt">Transaction</option><option>block</option><option>account</option><option>task</option></select></label> <label>Hash or block height <input name="key" required maxlength="66"></label> <button>Look up</button></form><section>{content}</section><footer><a href="/explorer">Receipt history</a> · Read-only local archive</footer></main></html>"#))).into_response()
 }
 
 pub(super) async fn css() -> impl IntoResponse {

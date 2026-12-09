@@ -239,6 +239,11 @@ pub async fn serve(
             allowed_origins,
             ..workstream_api::ApiConfig::default()
         };
+        let proof_mode = if prover.is_simulated() {
+            workstream_api::ProofMode::Simulated
+        } else {
+            workstream_api::ProofMode::Real
+        };
         let backend = crate::browser_api::NodeApiBackend::new(
             included.clone(),
             client.clone(),
@@ -246,6 +251,7 @@ pub async fn serve(
             chain_id,
             tip,
             projection.clone(),
+            proof_mode,
         );
         let state = workstream_api::ApiState::new(backend, config);
         workstream_api::serve_tls(listener, tls, state)

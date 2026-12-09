@@ -137,6 +137,13 @@ pub trait ZkvmBackend: Send + Sync {
         transition: &ProveBlockTransition,
         proof: &ZkProof,
     ) -> Result<bool>;
+
+    /// Whether proofs from this backend are simulated development proofs
+    /// rather than real zkVM receipts. Defaults to simulated (fail-closed);
+    /// only the real guest backend reports `false`.
+    fn is_simulated(&self) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

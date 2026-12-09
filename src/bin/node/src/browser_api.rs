@@ -8,7 +8,8 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use workstream_api::{
-    ApiErrorBody, Backend, ChainData, ErrorCode, PageData, ReceiptData, SubmitData, SubmitRequest,
+    ApiErrorBody, Backend, ChainData, ErrorCode, PageData, ProofMode, ReceiptData, SubmitData,
+    SubmitRequest,
 };
 use workstream_core::{traits::sequencer::SubmitTxRequest, Error, H256};
 use workstream_ops::ipc;
@@ -26,6 +27,7 @@ pub struct NodeApiBackend {
     network: String,
     tip: tokio::sync::watch::Receiver<(u64, workstream_core::StateRoot, Option<H256>)>,
     projection: Option<Arc<Projection>>,
+    proof_mode: ProofMode,
 }
 
 impl NodeApiBackend {
@@ -37,6 +39,7 @@ impl NodeApiBackend {
         chain_id: u64,
         tip: tokio::sync::watch::Receiver<(u64, workstream_core::StateRoot, Option<H256>)>,
         projection: Option<Arc<Projection>>,
+        proof_mode: ProofMode,
     ) -> Self {
         Self {
             included,
@@ -45,6 +48,7 @@ impl NodeApiBackend {
             network: chain_id.to_string(),
             tip,
             projection,
+            proof_mode,
         }
     }
 }
@@ -69,6 +73,10 @@ fn parse_hash(value: &str) -> Result<H256, ApiErrorBody> {
 impl Backend for NodeApiBackend {
     fn network(&self) -> String {
         self.network.clone()
+    }
+
+    fn proof_mode(&self) -> ProofMode {
+        self.proof_mode
     }
 
     async fn heights(&self) -> (u64, u64) {
@@ -119,6 +127,7 @@ impl Backend for NodeApiBackend {
                 tx_hash: format!("0x{}", id.to_hex()),
                 status: "Verified".into(),
                 height: Some(height),
+                proof_mode: self.proof_mode,
             });
         }
         let receipt: Receipt = ipc::call(&self.client, &self.writer, &Request::Receipt(id))
@@ -134,6 +143,7 @@ impl Backend for NodeApiBackend {
             tx_hash: format!("0x{}", receipt.tx_hash.to_hex()),
             status: receipt.status,
             height: receipt.height,
+            proof_mode: self.proof_mode,
         })
     }
 
@@ -157,6 +167,7 @@ impl Backend for NodeApiBackend {
             indexed_height,
             lag,
             stale,
+            proof_mode: self.proof_mode,
         })
     }
 

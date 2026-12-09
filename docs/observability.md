@@ -35,9 +35,16 @@ event fields. Operators can join a transaction across all four processes on
 - `/livez` (and the legacy `/healthz`) answer 200 whenever the process can
   serve. They deliberately ignore dependency state so a correctly waiting
   process is never restarted.
-- `/readyz` returns 503 unless the component called `heartbeat(true)` within
-  the last 30 seconds. A stalled DA, absent prover or unavailable writer
-  fails readiness, not liveness.
+- `/readyz` returns 503 with the blocking reasons in the body unless the
+  component called `heartbeat(true)` within the last 30 seconds, publication
+  is not stalled, the oldest proof job is at most 120s old and index lag is
+  at most 2 blocks. Reasons are `heartbeat_stale`, `publication_stalled`,
+  `proof_delay_exceeded` and `index_lag_exceeded`, also exported as
+  `workstream_ready_blocked{reason="..."}`, with
+  `workstream_ready_rejections_total` counting rejected probes. A stalled
+  DA, absent prover or unavailable writer fails readiness, not liveness.
+  Standalone components that report no dependency signals are judged on
+  heartbeat freshness alone.
 
 ### Five stall categories
 

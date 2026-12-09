@@ -31,6 +31,8 @@ pub enum Request {
     Tip,
     Receipt(H256),
     Queue,
+    /// Non-mutating candidate preview (see `Sequencer::preview_block`).
+    Preview(Option<u32>),
 }
 
 pub async fn serve(
@@ -168,7 +170,21 @@ pub async fn serve(
                     Request::DaRef(n)=>{let r=journal.da_ref(n)?.map(|d|(n,d));let _=ipc::write(&mut s,&Ok::<_,String>(r)).await;},
                     Request::Receipt(id)=>{let r=journal.receipt(id)?;let _=ipc::write(&mut s,&Ok::<_,String>(r)).await;},
                     Request::Queue=>{let r=journal.queue()?;let _=ipc::write(&mut s,&Ok::<_,String>(r)).await;},
-                    Request::Tip=>{let _=ipc::write(&mut s,&Ok::<_,String>((seq.tip(),seq.state().root()))).await;}
+                    Request::Tip=>{let _=ipc::write(&mut s,&Ok::<_,String>((seq.tip(),seq.state().root()))).await;},
+                    Request::Preview(max_txs)=>{
+                        let r=seq.preview_block(max_txs).and_then(|block|{
+                            let block_hash=crate::header_hash(&block.header)?;
+                            Ok(workstream_core::traits::sequencer::BlockHeaderDraft{
+                                version:1,
+                                api_version:1,
+                                block_hash:*block_hash.as_bytes(),
+                                tx_count:block.transactions.len() as u32,
+                                state_root:*block.header.state_root.smt_root.as_bytes(),
+                                preview:true,
+                            })
+                        }).map_err(|e|e.to_string());
+                        let _=ipc::write(&mut s,&r).await;
+                    }
                 }
             }
         }

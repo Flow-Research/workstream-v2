@@ -418,12 +418,39 @@ impl Sequencer {
         Ok(())
     }
 
-    /// Build the next block from up to `max_txs` mempool transactions.
+    /// Preview the next block without mutating this sequencer.
+    ///
+    /// The candidate is built on a staged clone, so the tip, state, mempool
+    /// contents and seen set are left exactly as they were, and repeated
+    /// previews of identical inputs produce identical blocks. This is the
+    /// only block-building entry point safe to expose to public clients;
+    /// production building is privileged and goes through
+    /// [`Self::prepare_block`] plus publication by the writer.
+    pub fn preview_block(&self, max_txs: Option<u32>) -> Result<Block> {
+        Ok(self.build_on_staged_clone(max_txs)?.0)
+    }
+
+    /// Build a candidate on a staged clone, returning the block and the
+    /// mutated clone. Production preparation keeps the clone so it can
+    /// commit the staged state after publication.
+    fn build_on_staged_clone(&self, max_txs: Option<u32>) -> Result<(Block, Self)> {
+        let mut staged = self.clone();
+        let block = staged.build_block(max_txs)?;
+        Ok((block, staged))
+    }
+
+    /// Build the next block from up to `max_txs` mempool transactions,
+    /// mutating this sequencer: popped transactions leave the mempool and
+    /// the built state becomes the new tip state.
     ///
     /// Deterministic procedure:
     /// 1. pop transactions in arrival order onto a draft state,
     /// 2. execute each under the block's fork; drop failures,
     /// 3. commit draft state; compute tx root and header.
+    ///
+    /// Privileged production path: public/RPC adapters must never expose
+    /// this to clients (use [`Self::preview_block`] there); publication goes
+    /// through [`Self::prepare_block`] and the writer.
     pub fn build_block(&mut self, max_txs: Option<u32>) -> Result<Block> {
         let number = self.tip() + 1;
         workstream_stf::governance::check_activation(
@@ -539,8 +566,7 @@ impl Sequencer {
         let backend_witness = postcard::to_allocvec(&pre_state.snapshot())
             .map_err(|e| Error::Serialization(format!("backend witness encode: {e}")))?;
 
-        let mut staged = self.clone();
-        let mut block = staged.build_block(max_txs)?;
+        let (mut block, staged) = self.build_on_staged_clone(max_txs)?;
 
         let fork = staged
             .stf
@@ -890,9 +916,37 @@ mod tests {
         let first = api.preview_block(request.clone()).await.unwrap();
         let second = api.preview_block(request).await.unwrap();
         assert_eq!(first.tx_count, 1);
+        assert!(first.preview);
         assert_eq!(first.block_hash, second.block_hash);
         assert_eq!(first.state_root, second.state_root);
         assert_eq!(api.get_mempool_status().await.unwrap().pending_count, 1);
+    }
+
+    #[test]
+    fn preview_block_is_non_mutating() {
+        let mut sequencer = mvp_sequencer();
+        let (tx, _) = actor_set();
+        sequencer.submit_tx(tx.clone()).unwrap();
+        let tip_before = sequencer.tip();
+        let root_before = sequencer.state().root();
+        let pending_before = sequencer.pending();
+
+        let first = sequencer.preview_block(Some(1)).unwrap();
+        let second = sequencer.preview_block(Some(1)).unwrap();
+        assert_eq!(first.header, second.header);
+        assert_eq!(first.transactions.len(), 1);
+        assert_eq!(second.transactions.len(), 1);
+        assert_eq!(sequencer.tip(), tip_before);
+        assert_eq!(sequencer.state().root(), root_before);
+        assert_eq!(sequencer.pending(), pending_before);
+
+        // The seen set is unchanged: resubmitting is still a duplicate.
+        assert!(sequencer.submit_tx(tx).is_err());
+
+        // And production building still sees the pending transaction.
+        let produced = sequencer.build_block(Some(1)).unwrap();
+        assert_eq!(produced.header.state_root, first.header.state_root);
+        assert_eq!(sequencer.pending(), 0);
     }
 
     #[test]

@@ -23,6 +23,11 @@ pub trait SequencerApi: Send + Sync {
     async fn get_mempool_status(&self) -> Result<MempoolStatus>;
 
     /// Preview a candidate without draining transactions, publishing, or advancing the tip.
+    ///
+    /// Implementations must leave the tip, state, mempool contents and seen
+    /// set exactly as they were, so repeated previews of identical inputs
+    /// produce identical drafts. Production block building is privileged and
+    /// is not part of this trait.
     async fn preview_block(&self, req: BuildBlockRequest) -> Result<BlockHeaderDraft>;
 }
 
@@ -101,6 +106,9 @@ impl BuildBlockRequest {
     }
 }
 
+/// A preview of a candidate block. A draft is never published: producing one
+/// leaves the tip, state, mempool and seen set unchanged, and `preview` is
+/// always `true` so callers cannot mistake a draft for a produced block.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlockHeaderDraft {
     pub version: u32,
@@ -108,4 +116,5 @@ pub struct BlockHeaderDraft {
     pub block_hash: [u8; 32],
     pub tx_count: u32,
     pub state_root: [u8; 32],
+    pub preview: bool,
 }

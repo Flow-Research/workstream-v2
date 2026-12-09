@@ -29,6 +29,9 @@ pub const MAX_MEMPOOL_SIZE: usize = 1_000_000;
 /// Maximum accepted sequencer block production interval (milliseconds)
 pub const MAX_BLOCK_INTERVAL_MS: u64 = 86_400_000; // 24 hours
 
+/// Maximum accepted transactions per sequencer block
+pub const MAX_BLOCK_TXS_PER_BLOCK: u32 = 10_000;
+
 // ---------------------------------------------------------------------------
 // Component configs
 // ---------------------------------------------------------------------------
@@ -45,6 +48,10 @@ pub struct SequencerConfig {
     /// Block production interval in milliseconds
     #[serde(default = "default_block_interval_ms")]
     pub block_interval_ms: u64,
+    /// Maximum transactions produced per block. Defaults to 1, preserving
+    /// the historical one-transaction-per-block behavior.
+    #[serde(default = "default_max_txs_per_block")]
+    pub max_txs_per_block: u32,
     /// Log level for the sequencer
     #[serde(default = "default_log_level")]
     pub log_level: String,
@@ -59,6 +66,9 @@ fn default_mempool_size() -> usize {
 fn default_block_interval_ms() -> u64 {
     2_000
 }
+fn default_max_txs_per_block() -> u32 {
+    1
+}
 fn default_log_level() -> String {
     DEFAULT_LOG_LEVEL.to_string()
 }
@@ -69,6 +79,7 @@ impl Default for SequencerConfig {
             port: default_sequencer_port(),
             mempool_size: default_mempool_size(),
             block_interval_ms: default_block_interval_ms(),
+            max_txs_per_block: default_max_txs_per_block(),
             log_level: default_log_level(),
         }
     }
@@ -102,6 +113,17 @@ impl SequencerConfig {
                 self.block_interval_ms, MAX_BLOCK_INTERVAL_MS
             )));
         }
+        if self.max_txs_per_block == 0 {
+            return Err(Error::Config(
+                "sequencer max_txs_per_block must be greater than 0".to_string(),
+            ));
+        }
+        if self.max_txs_per_block > MAX_BLOCK_TXS_PER_BLOCK {
+            return Err(Error::Config(format!(
+                "sequencer max_txs_per_block {} exceeds maximum {}",
+                self.max_txs_per_block, MAX_BLOCK_TXS_PER_BLOCK
+            )));
+        }
         if self.log_level.is_empty() {
             return Err(Error::Config(
                 "sequencer log_level cannot be empty".to_string(),
@@ -120,6 +142,20 @@ impl SequencerConfig {
         }
         if let Some(v) = read_env_u64("WORKSTREAM_SEQUENCER_BLOCK_INTERVAL_MS")? {
             self.block_interval_ms = v;
+        }
+        // `WORKSTREAM_WRITER_MAX_TXS` is accepted as an alias for the
+        // writer-focused name used in deployment scripts.
+        let max_txs_env = if std::env::var_os("WORKSTREAM_SEQUENCER_MAX_TXS_PER_BLOCK").is_some() {
+            Some("WORKSTREAM_SEQUENCER_MAX_TXS_PER_BLOCK")
+        } else if std::env::var_os("WORKSTREAM_WRITER_MAX_TXS").is_some() {
+            Some("WORKSTREAM_WRITER_MAX_TXS")
+        } else {
+            None
+        };
+        if let Some(key) = max_txs_env {
+            let v = read_env_usize(key)?.expect("env var presence checked above");
+            self.max_txs_per_block = u32::try_from(v)
+                .map_err(|_| Error::Config(format!("invalid value for {key}: {v}")))?;
         }
         if let Ok(v) = std::env::var("WORKSTREAM_SEQUENCER_LOG_LEVEL") {
             self.log_level = v;
@@ -431,6 +467,7 @@ mod tests {
         assert_eq!(cfg.port, 8545);
         assert_eq!(cfg.mempool_size, 10_000);
         assert_eq!(cfg.block_interval_ms, 2_000);
+        assert_eq!(cfg.max_txs_per_block, 1);
         assert_eq!(cfg.log_level, "info");
         assert!(cfg.validate().is_ok());
     }
@@ -463,6 +500,7 @@ log_level = "debug"
         assert_eq!(cfg.port, 9000);
         assert_eq!(cfg.mempool_size, 500);
         assert_eq!(cfg.block_interval_ms, 1000);
+        assert_eq!(cfg.max_txs_per_block, 1); // default when absent from TOML
         assert_eq!(cfg.log_level, "debug");
         assert!(cfg.validate().is_ok());
     }
@@ -537,6 +575,31 @@ guest_id = "workstream-guest"
     }
 
     #[test]
+    fn test_sequencer_max_txs_per_block_bounds_enforced() {
+        let zero = SequencerConfig {
+            max_txs_per_block: 0,
+            ..Default::default()
+        };
+        assert!(zero.validate().is_err());
+        let too_large = SequencerConfig {
+            max_txs_per_block: MAX_BLOCK_TXS_PER_BLOCK + 1,
+            ..Default::default()
+        };
+        assert!(too_large.validate().is_err());
+        let at_max = SequencerConfig {
+            max_txs_per_block: MAX_BLOCK_TXS_PER_BLOCK,
+            ..Default::default()
+        };
+        assert!(at_max.validate().is_ok());
+    }
+
+    #[test]
+    fn test_sequencer_max_txs_per_block_from_toml() {
+        let cfg: SequencerConfig = load_from_str("max_txs_per_block = 25\n").unwrap();
+        assert_eq!(cfg.max_txs_per_block, 25);
+    }
+
+    #[test]
     fn test_node_rpc_port_zero_rejected_when_set() {
         let cfg = NodeConfig {
             rpc_port: Some(0),
@@ -569,6 +632,25 @@ guest_id = "workstream-guest"
         let mut cfg = SequencerConfig::default();
         cfg.apply_env_overrides().unwrap();
         assert_eq!(cfg.port, 9999);
+    }
+
+    #[test]
+    fn test_env_override_sequencer_max_txs_per_block() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::set("WORKSTREAM_SEQUENCER_MAX_TXS_PER_BLOCK", "50");
+        let _alias = EnvGuard::set("WORKSTREAM_WRITER_MAX_TXS", "7");
+        let mut cfg = SequencerConfig::default();
+        cfg.apply_env_overrides().unwrap();
+        assert_eq!(cfg.max_txs_per_block, 50); // primary name wins over alias
+    }
+
+    #[test]
+    fn test_env_override_writer_max_txs_alias() {
+        let _lock = ENV_LOCK.lock().unwrap();
+        let _guard = EnvGuard::set("WORKSTREAM_WRITER_MAX_TXS", "10");
+        let mut cfg = SequencerConfig::default();
+        cfg.apply_env_overrides().unwrap();
+        assert_eq!(cfg.max_txs_per_block, 10);
     }
 
     #[test]

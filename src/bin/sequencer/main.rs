@@ -19,6 +19,10 @@ struct Args {
 
     #[arg(short, long)]
     config: Option<PathBuf>,
+
+    /// Maximum transactions produced per block (default 1).
+    #[arg(long)]
+    max_txs_per_block: Option<u32>,
 }
 
 #[tokio::main]
@@ -29,6 +33,9 @@ async fn main() -> Result<()> {
     let mut config: SequencerConfig = load_config(args.config.as_deref())?;
     if let Some(port) = args.port {
         config.port = port;
+    }
+    if let Some(max_txs) = args.max_txs_per_block {
+        config.max_txs_per_block = max_txs;
     }
     config.validate()?;
 
@@ -41,7 +48,14 @@ async fn main() -> Result<()> {
     let monitor = workstream_ops::Monitor::start(args.metrics_port).await?;
     #[cfg(unix)]
     if let Some(dir) = workstream_ops::ipc::directory()? {
-        return workstream_sequencer::writer::serve(&dir, stf, prover, monitor).await;
+        return workstream_sequencer::writer::serve(
+            &dir,
+            stf,
+            prover,
+            monitor,
+            config.max_txs_per_block,
+        )
+        .await;
     }
 
     info!("Starting WorkStream Sequencer on port {}", config.port);
@@ -56,7 +70,9 @@ async fn main() -> Result<()> {
     loop {
         tick.tick().await;
         if sequencer.pending() > 0 {
-            let block = sequencer.build_and_submit_block(None).await?;
+            let block = sequencer
+                .build_and_submit_block(Some(config.max_txs_per_block))
+                .await?;
             info!(
                 "Built and submitted block {} to DA (da_ref {})",
                 block.header.number, block.header.da_ref

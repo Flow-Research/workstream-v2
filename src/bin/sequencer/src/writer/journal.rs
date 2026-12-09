@@ -204,12 +204,28 @@ impl Journal {
         Ok(())
     }
 
-    pub(super) fn finish(&mut self, id: H256, block: &Block, seq: &Sequencer) -> Result<()> {
-        let status = match block.transactions.as_slice() {
-            [] => "Rejected",
-            [tx] if crate::tx_hash(tx)? == id => "Published",
-            _ => return Err(Error::State("admission batch identity mismatch".into())),
-        };
+    /// Commit one produced block and settle every candidate admission in the
+    /// same transaction: candidates included in the block become
+    /// `Published`, candidates the builder dropped (execution failures)
+    /// become `Rejected`. The block may contain only candidates, and every
+    /// candidate must still be `Pending`; any mismatch aborts the whole
+    /// commit so a crash replays the batch instead of settling it twice.
+    pub(super) fn finish(
+        &mut self,
+        candidates: &[H256],
+        block: &Block,
+        seq: &Sequencer,
+    ) -> Result<()> {
+        let included: std::collections::HashSet<H256> = block
+            .transactions
+            .iter()
+            .map(crate::tx_hash)
+            .collect::<Result<_>>()?;
+        if !included.iter().all(|id| candidates.contains(id)) {
+            return Err(Error::Determinism(
+                "block contains a transaction outside the admitted batch".into(),
+            ));
+        }
         let t = self.0.transaction().map_err(db)?;
         let block_bytes = encode(block)?;
         let published: Option<(Vec<u8>, Vec<u8>)> = t
@@ -273,14 +289,21 @@ impl Journal {
             [block.header.number],
         )
         .map_err(db)?;
-        if t.execute(
-            "UPDATE admissions SET status=?,height=? WHERE id=? AND status='Pending'",
-            params![status, block.header.number, id.as_bytes().as_slice()],
-        )
-        .map_err(db)?
-            != 1
-        {
-            return Err(Error::State("missing pending receipt".into()));
+        for id in candidates {
+            let status = if included.contains(id) {
+                "Published"
+            } else {
+                "Rejected"
+            };
+            if t.execute(
+                "UPDATE admissions SET status=?,height=? WHERE id=? AND status='Pending'",
+                params![status, block.header.number, id.as_bytes().as_slice()],
+            )
+            .map_err(db)?
+                != 1
+            {
+                return Err(Error::State("missing pending receipt".into()));
+            }
         }
         t.commit().map_err(db)
     }
@@ -315,5 +338,139 @@ impl Journal {
     }
     pub(super) fn queue(&self) -> Result<(u64, u64)> {
         self.0.query_row("SELECT count(*),coalesce(sum(length(signed)),0) FROM admissions WHERE status='Pending'",[],|r|Ok((r.get(0)?,r.get(1)?))).map_err(db)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use workstream_core::types::{AccountId, ActionType, FeePayer, FeeSpec};
+    use workstream_crypto::signature;
+    use workstream_stf::mvp_genesis_schedule;
+    use workstream_stf::{encode_payload, ActorRegisterPayload, ActorRole};
+    use workstream_tx::TxBuilder;
+
+    fn signing_key(tag: u8) -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&[tag; 32])
+    }
+
+    fn account(tag: u8) -> AccountId {
+        workstream_core::Hash::sha256(signing_key(tag).verifying_key().as_bytes())
+    }
+
+    fn seq_tx(tag: u8, seq: u64, t: ActionType, payload: Vec<u8>) -> Transaction {
+        let mut tx = TxBuilder::new()
+            .chain_id(1)
+            .account(account(tag))
+            .nonce(0, seq)
+            .add_action(t, payload)
+            .fee(FeeSpec {
+                payer: FeePayer::Self_,
+                asset_id: 0,
+                max_fee: 1_000,
+            })
+            .build()
+            .unwrap();
+        signature::sign_tx_ed25519(&mut tx, &signing_key(tag)).unwrap();
+        tx
+    }
+
+    fn setup(name: &str) -> (std::path::PathBuf, Journal, Sequencer) {
+        let dir =
+            std::env::temp_dir().join(format!("workstream-journal-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stf = StateTransitionFunction::with_schedule(mvp_genesis_schedule().unwrap()).unwrap();
+        let journal = Journal::open(&dir, stf.fork_schedule().chain_id).unwrap();
+        let seq = Sequencer::new(stf);
+        (dir, journal, seq)
+    }
+
+    #[tokio::test]
+    async fn finish_settles_a_multi_transaction_batch_atomically() {
+        let (dir, mut journal, mut seq) = setup("batch");
+        let register = encode_payload(&ActorRegisterPayload {
+            role: ActorRole::Worker,
+        })
+        .unwrap();
+        let txs: Vec<Transaction> = [0x11u8, 0x22, 0x33]
+            .iter()
+            .map(|&tag| seq_tx(tag, 0, ActionType::ActorRegister, register.clone()))
+            .collect();
+        let mut candidates = Vec::new();
+        for tx in &txs {
+            let receipt = journal.admit(&mut seq, tx.clone()).unwrap();
+            assert_eq!(receipt.status, "Pending");
+            candidates.push(receipt.tx_hash);
+        }
+
+        let mut prepared = seq.prepare_block(Some(3)).await.unwrap();
+        journal.record_publication(prepared.block()).unwrap();
+        prepared.publish().await.unwrap();
+        let block = prepared.commit(&mut seq).unwrap();
+        assert_eq!(block.header.number, 1);
+        assert_eq!(block.transactions.len(), 3);
+
+        journal.finish(&candidates, &block, &seq).unwrap();
+
+        for id in &candidates {
+            let receipt = journal.receipt(*id).unwrap();
+            assert_eq!(receipt.status, "Published");
+            assert_eq!(receipt.height, Some(1));
+        }
+        assert_eq!(journal.queue().unwrap(), (0, 0));
+        assert_eq!(journal.block(1).unwrap().unwrap().header, block.header);
+
+        // Restart recovery: checkpoint tip restored, nothing left pending.
+        let stf = StateTransitionFunction::with_schedule(mvp_genesis_schedule().unwrap()).unwrap();
+        let mut restored = Sequencer::new(stf);
+        journal.restore(&mut restored).unwrap();
+        assert_eq!(restored.tip(), 1);
+        assert_eq!(restored.pending(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn finish_marks_dropped_candidates_rejected() {
+        let (dir, mut journal, mut seq) = setup("dropped");
+        // Admissible (well-formed, correctly signed) but fails execution:
+        // the account was never registered, so ProjectCreate cannot apply.
+        let good = seq_tx(
+            0x11,
+            0,
+            ActionType::ActorRegister,
+            encode_payload(&ActorRegisterPayload {
+                role: ActorRole::Worker,
+            })
+            .unwrap(),
+        );
+        let dropped = seq_tx(
+            0x44,
+            0,
+            ActionType::ProjectCreate,
+            workstream_stf::encode_payload(&workstream_stf::ProjectCreatePayload {
+                title: "orphan".to_string(),
+            })
+            .unwrap(),
+        );
+        let mut candidates = Vec::new();
+        for tx in [good, dropped] {
+            candidates.push(journal.admit(&mut seq, tx).unwrap().tx_hash);
+        }
+
+        let mut prepared = seq.prepare_block(Some(2)).await.unwrap();
+        journal.record_publication(prepared.block()).unwrap();
+        prepared.publish().await.unwrap();
+        let block = prepared.commit(&mut seq).unwrap();
+        assert_eq!(block.transactions.len(), 1);
+
+        journal.finish(&candidates, &block, &seq).unwrap();
+
+        assert_eq!(journal.receipt(candidates[0]).unwrap().status, "Published");
+        assert_eq!(journal.receipt(candidates[1]).unwrap().status, "Rejected");
+        assert_eq!(journal.queue().unwrap(), (0, 0));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

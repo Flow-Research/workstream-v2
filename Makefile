@@ -4,7 +4,7 @@
 .PHONY: help build build-release check test test-verbose fmt fmt-check clippy clippy-fix \
         doc clean run-sequencer run-prover run-node \
         localnet-up localnet-down localnet-logs localnet-status localnet-restart \
-        docker-build ci
+        localnet-native docker-build ci
 
 .DEFAULT_GOAL := help
 
@@ -59,7 +59,7 @@ clean: ## Remove build artifacts
 # Run components (single process each)
 # ---------------------------------------------------------------------------
 
-run-sequencer: ## Run the sequencer (IP 8545) with example config
+run-sequencer: ## Run the standalone sequencer loop with example config (binds no port by default)
 	cargo run -q -p workstream-sequencer -- --config config/sequencer.example.toml
 
 run-prover: ## Run the prover with example config
@@ -87,6 +87,9 @@ localnet-status: ## Show localnet service status
 localnet-restart: ## Restart the localnet from scratch (builder image reused)
 	docker compose -f docker-compose.yml down --volumes
 	bash scripts/localnet-up.sh
+
+localnet-native: ## Run the connected stack natively, no Docker (Ctrl+C stops)
+	python3 scripts/localnet-native.py
 
 docker-build: ## Build the workstream docker image only
 	docker build -t workstream:dev .

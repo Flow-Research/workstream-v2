@@ -32,8 +32,9 @@ def start_postgres(directory, cleanup):
     with socket.socket() as reserve:
         reserve.bind(('127.0.0.1', 0))
         port = reserve.getsockname()[1]
+    # --locale=C: required on macOS, where the default locale makes initdb fail.
     subprocess.run([bindir / 'initdb', '-D', str(data), '-A', 'trust',
-                    '-U', 'postgres', '--no-instructions'],
+                    '-U', 'postgres', '--locale=C', '--no-instructions'],
                    check=True, capture_output=True)
     options = f"-k {sock} -c listen_addresses='' -p {port}"
     # pg_ctl's detached server inherits its stdout; capturing it would keep the

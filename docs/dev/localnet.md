@@ -88,6 +88,10 @@ The optional HTTP listener binds to `127.0.0.1`. Scrape `/metrics` under
 Prometheus job `workstream` and load `config/prometheus-alerts.yml` via
 `rule_files` to route component outages and RPC errors to Alertmanager.
 Counters are per process and reset on restart. `/healthz` checks HTTP liveness;
-`/readyz` returns 503 until the first successful component heartbeat or after
-30 seconds without one. Readiness measures local loop health, not chain sync
-or finality. Run the scraper in the same network namespace or use a tunnel.
+`/readyz` returns 503 with the blocking reasons in the body (for example
+`not ready: publication_stalled`) until the first successful component
+heartbeat, after 30 seconds without one, while publication is stalled, while
+the oldest proof job exceeds 120s, or while index lag exceeds 2 blocks. The
+same reasons are exported as `workstream_ready_blocked{reason="..."}`.
+Readiness is dependency health, not chain finality. Run the scraper in the
+same network namespace or use a tunnel.

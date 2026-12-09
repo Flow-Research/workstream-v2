@@ -12,13 +12,29 @@ use axum::{
 use std::{
     net::Ipv4Addr,
     sync::{
-        atomic::{AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
         Arc,
     },
     time::Instant,
 };
 use tokio::net::TcpListener;
 use workstream_core::{Error, Result};
+
+/// Maximum heartbeat age (seconds) before readiness is stale.
+pub const READY_HEARTBEAT_MAX_AGE_SECS: u64 = 30;
+/// Maximum projection index lag (blocks) tolerated by readiness.
+pub const READY_MAX_INDEX_LAG_BLOCKS: u64 = 2;
+/// Maximum oldest-proof-job age (milliseconds) tolerated by readiness.
+pub const READY_MAX_PROOF_DELAY_MS: u64 = 120_000;
+
+/// Readiness block reasons, stable strings used in `/readyz` bodies and the
+/// `workstream_ready_blocked{reason="..."}` metric series.
+pub const READY_REASONS: [&str; 4] = [
+    "heartbeat_stale",
+    "publication_stalled",
+    "proof_delay_exceeded",
+    "index_lag_exceeded",
+];
 
 pub static RPC_REQUESTS: AtomicU64 = AtomicU64::new(0);
 pub static RPC_ERRORS: AtomicU64 = AtomicU64::new(0);
@@ -57,6 +73,10 @@ pub struct Monitor {
     started: Instant,
     // Zero means not ready. Otherwise encodes elapsed seconds + 1.
     last_healthy: AtomicU64,
+    // Sticky until the next successful publication: a writer whose last
+    // publication attempt failed is not ready even if its loop still ticks.
+    publication_stalled: AtomicBool,
+    ready_rejections_total: AtomicU64,
     pub stall: StallMetrics,
 }
 
@@ -65,6 +85,8 @@ impl Monitor {
         let monitor = Arc::new(Self {
             started: Instant::now(),
             last_healthy: AtomicU64::new(0),
+            publication_stalled: AtomicBool::new(false),
+            ready_rejections_total: AtomicU64::new(0),
             stall: StallMetrics::default(),
         });
         if let Some(port) = port {
@@ -94,9 +116,39 @@ impl Monitor {
         );
     }
 
-    fn ready(&self) -> bool {
+    /// Record whether publication is currently stalled (the writer calls
+    /// this with `true` after a failed publication attempt and `false`
+    /// after the next successful one).
+    pub fn set_publication_stalled(&self, stalled: bool) {
+        self.publication_stalled.store(stalled, Relaxed);
+    }
+
+    /// Reasons readiness currently fails, in stable order. Empty means ready.
+    /// Components that never report a signal (standalone services without
+    /// dependencies) only ever fail on `heartbeat_stale`.
+    pub fn ready_reasons(&self) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
         let last = self.last_healthy.load(Relaxed);
-        last != 0 && self.started.elapsed().as_secs().saturating_sub(last - 1) < 30
+        let heartbeat_fresh = last != 0
+            && self.started.elapsed().as_secs().saturating_sub(last - 1)
+                < READY_HEARTBEAT_MAX_AGE_SECS;
+        if !heartbeat_fresh {
+            reasons.push("heartbeat_stale");
+        }
+        if self.publication_stalled.load(Relaxed) {
+            reasons.push("publication_stalled");
+        }
+        if self.stall.proof_delay_ms.load(Relaxed) > READY_MAX_PROOF_DELAY_MS {
+            reasons.push("proof_delay_exceeded");
+        }
+        if self.stall.index_lag_blocks.load(Relaxed) > READY_MAX_INDEX_LAG_BLOCKS {
+            reasons.push("index_lag_exceeded");
+        }
+        reasons
+    }
+
+    fn ready(&self) -> bool {
+        self.ready_reasons().is_empty()
     }
 
     /// Liveness: the process is running and serving. It deliberately ignores
@@ -129,6 +181,8 @@ impl Monitor {
     }
 
     fn metrics_body(&self) -> String {
+        let blocked = self.ready_reasons();
+        let blocked_value = |reason: &str| u8::from(blocked.contains(&reason));
         format!(concat!(
             "# HELP workstream_up Whether the process is live.\n\
              # TYPE workstream_up gauge\nworkstream_up {}\n",
@@ -151,7 +205,15 @@ impl Monitor {
             "# HELP workstream_verification_rejections_total Blocks rejected by verification.\n\
              # TYPE workstream_verification_rejections_total counter\nworkstream_verification_rejections_total {}\n",
             "# HELP workstream_index_lag_blocks Verified blocks not yet projected.\n\
-             # TYPE workstream_index_lag_blocks gauge\nworkstream_index_lag_blocks {}\n"),
+             # TYPE workstream_index_lag_blocks gauge\nworkstream_index_lag_blocks {}\n",
+            "# HELP workstream_ready_rejections_total /readyz responses rejected as not ready.\n\
+             # TYPE workstream_ready_rejections_total counter\nworkstream_ready_rejections_total {}\n",
+            "# HELP workstream_ready_blocked Readiness block reason (1 = currently blocking).\n\
+             # TYPE workstream_ready_blocked gauge\n\
+             workstream_ready_blocked{{reason=\"heartbeat_stale\"}} {}\n\
+             workstream_ready_blocked{{reason=\"publication_stalled\"}} {}\n\
+             workstream_ready_blocked{{reason=\"proof_delay_exceeded\"}} {}\n\
+             workstream_ready_blocked{{reason=\"index_lag_exceeded\"}} {}\n"),
             u8::from(Self::live()),
             u8::from(self.ready()),
             RPC_REQUESTS.load(Relaxed),
@@ -163,6 +225,11 @@ impl Monitor {
             self.stall.da_failures_total.load(Relaxed),
             self.stall.verification_rejections_total.load(Relaxed),
             self.stall.index_lag_blocks.load(Relaxed),
+            self.ready_rejections_total.load(Relaxed),
+            blocked_value("heartbeat_stale"),
+            blocked_value("publication_stalled"),
+            blocked_value("proof_delay_exceeded"),
+            blocked_value("index_lag_exceeded"),
         )
     }
 
@@ -182,10 +249,15 @@ impl Monitor {
             .route(
                 "/readyz",
                 get(|State(m): State<Arc<Self>>| async move {
-                    if m.ready() {
-                        (StatusCode::OK, "ready\n")
+                    let reasons = m.ready_reasons();
+                    if reasons.is_empty() {
+                        (StatusCode::OK, "ready\n".to_string())
                     } else {
-                        (StatusCode::SERVICE_UNAVAILABLE, "not ready\n")
+                        m.ready_rejections_total.fetch_add(1, Relaxed);
+                        (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            format!("not ready: {}\n", reasons.join(",")),
+                        )
                     }
                 }),
             )
@@ -214,6 +286,8 @@ mod tests {
         Monitor {
             started: Instant::now(),
             last_healthy: AtomicU64::new(0),
+            publication_stalled: AtomicBool::new(false),
+            ready_rejections_total: AtomicU64::new(0),
             stall: StallMetrics::default(),
         }
     }
@@ -262,5 +336,60 @@ mod tests {
         m.heartbeat(false);
         assert!(!m.ready());
         assert!(Monitor::live());
+    }
+
+    #[test]
+    fn simulated_publication_stall_flips_readiness() {
+        let m = monitor();
+        m.heartbeat(true);
+        m.set_admission_backlog(10);
+        assert!(m.ready(), "a backlog alone is a burst, not a stall");
+
+        // The writer's publication attempt fails: readiness flips even
+        // though heartbeat ticks keep arriving between attempts.
+        m.set_publication_stalled(true);
+        assert!(!m.ready());
+        assert_eq!(m.ready_reasons(), vec!["publication_stalled"]);
+        let body = m.metrics_body();
+        assert!(body.lines().any(|l| l == "workstream_ready 0"), "{body}");
+        assert!(
+            body.lines()
+                .any(|l| l == "workstream_ready_blocked{reason=\"publication_stalled\"} 1"),
+            "{body}"
+        );
+        assert!(
+            body.lines()
+                .any(|l| l == "workstream_ready_blocked{reason=\"heartbeat_stale\"} 0"),
+            "{body}"
+        );
+
+        // The next successful publication clears the stall.
+        m.set_publication_stalled(false);
+        assert!(m.ready());
+    }
+
+    #[test]
+    fn readiness_bounds_index_lag_and_proof_delay() {
+        let m = monitor();
+        m.heartbeat(true);
+
+        m.set_index_lag(READY_MAX_INDEX_LAG_BLOCKS);
+        assert!(m.ready(), "lag at the bound is tolerated");
+        m.set_index_lag(READY_MAX_INDEX_LAG_BLOCKS + 1);
+        assert_eq!(m.ready_reasons(), vec!["index_lag_exceeded"]);
+        m.set_index_lag(0);
+
+        m.observe_proof_delay_ms(READY_MAX_PROOF_DELAY_MS);
+        assert!(m.ready(), "delay at the bound is tolerated");
+        m.observe_proof_delay_ms(READY_MAX_PROOF_DELAY_MS + 1);
+        assert_eq!(m.ready_reasons(), vec!["proof_delay_exceeded"]);
+    }
+
+    #[test]
+    fn standalone_monitor_without_dependencies_is_ready_after_heartbeat() {
+        let m = monitor();
+        m.heartbeat(true);
+        assert!(m.ready_reasons().is_empty());
+        assert_eq!(READY_REASONS.len(), 4);
     }
 }

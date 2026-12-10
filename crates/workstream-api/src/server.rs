@@ -12,6 +12,7 @@
 //!   never include transaction payloads, witnesses or signing material.
 mod evidence;
 mod explorer;
+mod operator;
 mod review;
 mod sponsor;
 mod worker;
@@ -666,6 +667,7 @@ pub fn router<B: Backend>(state: Arc<ApiState<B>>) -> Router {
             .merge(sponsor::routes::<B>())
             .merge(worker::routes::<B>())
             .merge(review::routes::<B>())
+            .merge(operator::routes::<B>())
     } else {
         Router::new()
     };

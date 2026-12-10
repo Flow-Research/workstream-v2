@@ -51,6 +51,37 @@ Set `WORKSTREAM_PROJECTIONS_SOCKET`, `WORKSTREAM_PROJECTIONS_PORT`,
 named `projections` owned by role `projection`. `scripts/init-projections.sh`
 creates the role when bootstrapping a fresh PostgreSQL volume.
 
+### Standalone indexer service (#147)
+
+The indexer is packaged as its own Compose profile and entrypoint:
+
+```bash
+make localnet-up                                  # connected stack + jobdb
+docker compose --profile indexer up -d indexer   # backfill + follow the tip
+```
+
+- Entry: `workstream-indexer` (the connected node; same binary as
+  `workstream-node`, bound to projection reads only — it never connects to
+  the writer and cannot authorize actions).
+- Ports: JSON-RPC `8546`, browser API/explorer `8444` (host-published).
+- Identity: dedicated `indexer` role from
+  `scripts/dev-service-identities.sh` (`WORKSTREAM_DEV_TLS_ROLES` adds it);
+  least-privilege `projection` PostgreSQL role, read-only socket volume.
+- Empty-database quickstart: the profile above against a fresh `jobdb`
+  volume backfills the verified archive into projections, then follows
+  new blocks. Membership/continuity mismatches surface as errors without
+  advancing the cursor (see `Projection::apply` height checks).
+- Rebuild: `docker compose --profile indexer run --rm indexer workstream-reindex`
+  wipes derived tables and replays `verified_blocks` (canonical chain
+  state untouched). Kill/restart is safe: cursor+rows commit atomically
+  per block, so a restart resumes at the last committed height.
+
+Diagnosing stale reads: compare `workstream.indexer.getStatus`
+(`indexed_height` vs `verified_height`, `lag`) and the
+`workstream_index_lag_blocks` metric / `IndexLagStall` alert. If the
+upstream verifier is unavailable the indexer reports lag rather than
+advancing; rebuild with `workstream-reindex` once it recovers.
+
 `python3 scripts/test-projections.py` exercises mid-batch restart, wipe/rebuild
 comparison, pagination/status, and projection tampering that cannot change
 authoritative receipt or admission behavior.
@@ -58,4 +89,5 @@ authoritative receipt or admission behavior.
 Residual gaps: hosted CI does not run the socket-only PostgreSQL projection
 drill in this change; the drill is deterministic local evidence. The generic
 standalone node RPC server does not yet expose projection reads; connected
-mode is the supported runtime path.
+mode (including the standalone indexer service above) is the supported
+runtime path.

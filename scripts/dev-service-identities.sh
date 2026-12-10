@@ -36,7 +36,8 @@ cd -- "$OUT_DIR"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days "$CA_DAYS" \
   -subj /CN=WorkStream-local-test-CA -addext basicConstraints=critical,CA:TRUE \
   -addext keyUsage=critical,keyCertSign,cRLSign -out ca.pem -keyout ca.key
-for role in node sequencer prover; do
+ROLES="${WORKSTREAM_DEV_TLS_ROLES:-node sequencer prover}"
+for role in $ROLES; do
   mkdir "$role"
   openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
     -subj "/CN=$role.workstream.internal" -out "$role/request" -keyout "$role/key.pem"
@@ -61,8 +62,14 @@ EOF
   openssl x509 -in "$role/cert.pem" -outform DER -out "$role/cert.der"
   openssl x509 -in ca.pem -outform DER -out "$role/ca.der"
 done
-cp node/cert.der sequencer/allowed-client.der
-cp sequencer/cert.der prover/allowed-client.der
+# Peer pins exist only when both roles were generated (subset role lists
+# such as "node indexer" skip the writer/worker pins they do not need).
+if [ -f node/cert.der ] && [ -f sequencer/cert.der ]; then
+  cp node/cert.der sequencer/allowed-client.der
+fi
+if [ -f sequencer/cert.der ] && [ -f prover/cert.der ]; then
+  cp sequencer/cert.der prover/allowed-client.der
+fi
 rm ca.key
 
 cat > TRUST.md <<EOF

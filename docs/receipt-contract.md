@@ -1,5 +1,10 @@
 # Who can attest to a transaction?
 
+The complete record (all three sequence diagrams, crash-window table,
+status durability guarantees, chain-binding/replay/capability/policy
+review checklists) is [`trust-boundaries.md`](./trust-boundaries.md)
+(#118). Summary:
+
 This contract governs the connected runtime. At the original MVP boundary,
 `SubmitTxResponse::Pending` acknowledges an in-memory queue only. It must not
 be presented as durable admission until the journal in #124 is implemented.

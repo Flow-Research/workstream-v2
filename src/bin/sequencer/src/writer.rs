@@ -38,7 +38,13 @@ pub async fn serve(
     stf: StateTransitionFunction,
     prover: Prover,
     monitor: Arc<Monitor>,
+    max_txs_per_block: u32,
 ) -> Result<()> {
+    if max_txs_per_block == 0 {
+        return Err(Error::Config(
+            "writer max_txs_per_block must be greater than 0".into(),
+        ));
+    }
     let tls = ipc::tls::Server::load()?;
     let client = ipc::tls::Client::load("prover.workstream.internal")?;
     let lock = std::fs::OpenOptions::new()
@@ -88,13 +94,23 @@ pub async fn serve(
                 // Admission backlog is a safe count, not a payload. It is the
                 // first stall category on the operations dashboard.
                 monitor.set_admission_backlog(seq.pending());
-                let Some(first)=seq.mempool.pending.front() else {
+                if seq.mempool.pending.is_empty() {
                     monitor.heartbeat(true);
                     continue;
-                };
-                let id=crate::tx_hash(first)?;
+                }
+                // Snapshot the candidate batch in admission order. The
+                // journal marks exactly these admissions Published/Rejected
+                // when the block commits, so a crash before finish replays
+                // the same batch deterministically.
+                let candidates: Vec<H256> = seq
+                    .mempool
+                    .pending
+                    .iter()
+                    .take(max_txs_per_block as usize)
+                    .map(crate::tx_hash)
+                    .collect::<Result<Vec<_>>>()?;
                 let outcome = async {
-                    let mut prepared = seq.prepare_block(Some(1)).await?;
+                    let mut prepared = seq.prepare_block(Some(max_txs_per_block)).await?;
                     journal.record_publication(prepared.block())?;
                     if let Err(e) = prepared.publish().await {
                         monitor.inc_da_failure();
@@ -105,7 +121,7 @@ pub async fn serve(
                     // publication key and bytes.
                     crash_point("da-accepted");
                     let block = prepared.commit(&mut seq)?;
-                    journal.finish(id, &block, &seq)?;
+                    journal.finish(&candidates, &block, &seq)?;
                     crash_point("local-commit");
                     Ok::<_, workstream_core::Error>(block)
                 }.await;

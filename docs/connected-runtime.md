@@ -31,7 +31,19 @@ Point each process's `WORKSTREAM_IDENTITY_DIR` at its own read-only credentials:
 `allowed-client.der`. Provision keys separately; a shared OS account with read
 access to another role's key can impersonate it. For temporary local tests use
 `bash scripts/dev-service-identities.sh <new-directory>` and select the matching
-role subdirectory. Coordinate leaf and peer-pin replacement at restart.
+role subdirectory. The node certificate carries `DNS:localhost` and
+`IP:127.0.0.1` SANs by default, so browser access to `https://localhost:8443`
+needs only the one-time CA trust step printed by the generator (full
+instructions are written to `TRUST.md` in the generated directory); leaf
+validity is configurable with `WORKSTREAM_DEV_TLS_DAYS` (CA:
+`WORKSTREAM_DEV_TLS_CA_DAYS`) and extra SANs with
+`WORKSTREAM_DEV_TLS_EXTRA_SANS`. The generator deletes the CA key after
+issuance and refreshes both `allowed-client.der` pin copies
+(node→sequencer, sequencer→prover), so rotation means regenerating the
+whole set into a fresh directory, pointing each process at the matching
+new role subdirectory, re-trusting the new CA, and restarting node,
+sequencer and prover together. Coordinate leaf and peer-pin replacement
+at restart.
 
 The loopback node RPC accepts 32 concurrent connections, with 256 KiB frames
 and 10-second read/write deadlines. The writer and worker each process one IPC

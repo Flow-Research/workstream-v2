@@ -219,4 +219,104 @@ mod tests {
         tx.actions[0].payload = payload(Hash::sha256(b"changed"));
         assert!(TxValidator::new().validate(&tx).is_err());
     }
+
+    fn seeded_store() -> (tempfile::TempDir, EvidenceStore, String, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store = EvidenceStore::open(tmp.path()).unwrap();
+        let bytes = b"evidence-bytes";
+        let task = Hash::sha256(b"task").to_hex();
+        let digest = Hash::sha256(bytes).to_hex();
+        {
+            let db = store.0.lock().unwrap();
+            for operation in ["upload", "read"] {
+                db.execute(
+                    "INSERT INTO grants VALUES('worker',?, ?, ?)",
+                    params![task, digest, operation],
+                )
+                .unwrap();
+            }
+        }
+        store.upload("worker", &task, &digest, bytes).unwrap();
+        (tmp, store, task, digest)
+    }
+
+    #[test]
+    fn revoked_readers_cannot_obtain_fresh_links_and_tickets_expire() {
+        let (_tmp, store, task, digest) = seeded_store();
+        let token = store.issue("worker", &task, &digest).unwrap();
+        assert_eq!(store.download(&token).unwrap(), b"evidence-bytes".to_vec());
+
+        // Operator revokes the read grant: no fresh link can be issued.
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute(
+                "DELETE FROM grants WHERE subject='worker' AND operation='read'",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.issue("worker", &task, &digest), Err(DENIED));
+
+        // Ticket expiry is enforced on download.
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute("UPDATE tickets SET expires=unixepoch()-1", [])
+            .unwrap();
+        assert_eq!(store.download(&token), Err(DENIED));
+
+        // A reissued token is replaced by the next issue, not accumulated.
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO grants VALUES('worker',?,?,'read')",
+                params![task, digest],
+            )
+            .unwrap();
+        let first = store.issue("worker", &task, &digest).unwrap();
+        let second = store.issue("worker", &task, &digest).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(store.download(&first), Err(DENIED));
+        assert!(store.download(&second).is_ok());
+
+        // Explicit ticket deletion (operator revocation) blocks instantly.
+        store
+            .0
+            .lock()
+            .unwrap()
+            .execute("DELETE FROM tickets", [])
+            .unwrap();
+        assert_eq!(store.download(&second), Err(DENIED));
+    }
+
+    #[test]
+    fn expired_upload_deadline_rejects_late_uploads() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        let store = EvidenceStore::open(tmp.path()).unwrap();
+        let task = Hash::sha256(b"task").to_hex();
+        let digest = Hash::sha256(b"late").to_hex();
+        {
+            let db = store.0.lock().unwrap();
+            db.execute(
+                "INSERT INTO grants VALUES('worker',?,?,'upload')",
+                params![task, digest],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO upload_deadlines VALUES('worker',?, ?, unixepoch()-1)",
+                params![task, digest],
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            store.upload("worker", &task, &digest, b"late"),
+            Err(StatusCode::GONE)
+        );
+    }
 }

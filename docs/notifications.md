@@ -4,6 +4,16 @@ Issue #137: verified chain events that carry an operator decision (independent
 review decisions and finalized acceptances) reach opted-in notification
 recipients through a durable delivery outbox.
 
+Closure evidence (`crates/workstream-ops/src/notifications.rs` tests):
+`retry_after_provider_failure_preserves_delivery_id` (stable ID + backoff),
+`webhook_signature_validation_is_tight` (HMAC, constant-time, 5-minute
+freshness), `opt_out_marks_delivery_without_delivery` (opt-out recorded,
+never sent), `delivers_claimed_delivery_and_never_redelivers_delivered`
+(at-least-once + dedup by terminal status),
+`notification_is_public_and_links_canonical_status` (no witness/evidence/
+payload bytes; canonical explorer/review links),
+`delivery_identity_is_stable_per_event_and_recipient`.
+
 ## Model
 
 - The node enqueues events after checking the block proof and before advancing

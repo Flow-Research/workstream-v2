@@ -4,14 +4,27 @@ use workstream_stf::{encode_payload, ActorRegisterPayload, ActorRole};
 use workstream_tx::TxBuilder;
 
 fn main() -> workstream_core::Result<()> {
-    let key = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
     let argument = std::env::args().nth(1);
-    let nonce = match argument.as_deref() {
-        Some("future-nonce") => 99,
-        Some(value) if value.starts_with("nonce=") => value[6..]
-            .parse()
-            .map_err(|_| workstream_core::Error::Validation("invalid fixture nonce".into()))?,
-        _ => 0,
+    // `account=<tag>`: distinct deterministic account per benchmark tx so
+    // every submission is a fresh ActorRegister at nonce 0 (#143 load).
+    let (key, nonce) = match argument.as_deref() {
+        Some(value) if value.starts_with("account=") => {
+            let tag: u16 = value[8..]
+                .parse()
+                .map_err(|_| workstream_core::Error::Validation("invalid account tag".into()))?;
+            let mut seed = [11u8; 32];
+            seed[0] = (tag & 0xff) as u8;
+            seed[1] = (tag >> 8) as u8;
+            (ed25519_dalek::SigningKey::from_bytes(&seed), 0)
+        }
+        Some("future-nonce") => (ed25519_dalek::SigningKey::from_bytes(&[11; 32]), 99),
+        Some(value) if value.starts_with("nonce=") => (
+            ed25519_dalek::SigningKey::from_bytes(&[11; 32]),
+            value[6..]
+                .parse()
+                .map_err(|_| workstream_core::Error::Validation("invalid fixture nonce".into()))?,
+        ),
+        _ => (ed25519_dalek::SigningKey::from_bytes(&[11; 32]), 0),
     };
     let mut tx = TxBuilder::new()
         .chain_id(1)

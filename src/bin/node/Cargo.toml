@@ -18,6 +18,12 @@ path = "src/restore.rs"
 name = "workstream-reindex"
 path = "src/reindex.rs"
 
+# Standalone indexer entrypoint: the connected node bound to projection
+# reads only (see docker-compose.yml `indexer` profile and docs/projections.md).
+[[bin]]
+name = "workstream-indexer"
+path = "main.rs"
+
 [lib]
 path = "src/lib.rs"
 

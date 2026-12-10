@@ -24,12 +24,13 @@ services:
     network_mode: none
     read_only: true
     tmpfs: [/tmp]
-    volumes: [ipc:/ipc, node-id:/keys/node, writer-id:/keys/sequencer, worker-id:/keys/prover, writer-data:/data, db-secrets:/db-secrets]
+    volumes: [ipc:/ipc, node-id:/keys/node, writer-id:/keys/sequencer, worker-id:/keys/prover, indexer-id:/keys/indexer, writer-data:/data, indexer-data:/data-indexer, db-secrets:/db-secrets]
     entrypoint: [/bin/bash, -euc]
     command:
       - |
         install -d -m 0700 -o 10001 -g 10001 /ipc/runtime
         install -d -m 0700 -o 10001 -g 10001 /data/journal
+        install -d -m 0700 -o 10001 -g 10001 /data-indexer
         for key in admin worker projection; do
           if [ ! -s /db-secrets/$$key ]; then openssl rand -hex 32 > /db-secrets/$$key; fi
           chmod 0444 /db-secrets/$$key
@@ -38,11 +39,17 @@ services:
         chmod 0600 /keys/prover/pg.password
         cp /db-secrets/projection /keys/node/pg.password
         chmod 0600 /keys/node/pg.password
+        # The indexer runs under its own service identity with read-only
+        # database credentials (the `projection` role); it never receives
+        # writer or node keys.
+        mkdir -p /keys/indexer
+        cp /db-secrets/projection /keys/indexer/pg.password
+        chmod 0600 /keys/indexer/pg.password
         # Recover from socket files retained by a stopped localnet project;
         # run before the owning services bind, after they are stopped.
         rm -f /ipc/runtime/*.sock
-        bash /app/dev-service-identities.sh /tmp/identities
-        for role in node sequencer prover; do
+        WORKSTREAM_DEV_TLS_ROLES="node sequencer prover indexer" bash /app/dev-service-identities.sh /tmp/identities
+        for role in node sequencer prover indexer; do
           cp /tmp/identities/$$role/*.{der,pem} /keys/$$role/
           chown -R 10001:10001 /keys/$$role
           chmod 0700 /keys/$$role
@@ -102,6 +109,31 @@ services:
       WORKSTREAM_PROJECTIONS_PASSWORD_FILE: /identity/pg.password
     volumes: [ipc:/ipc, node-id:/identity:ro, jobs-socket:/var/run/postgresql:ro]
 
+  indexer:
+    <<: *service
+    profiles: ["indexer"]
+    depends_on:
+      jobdb: {condition: service_healthy}
+      node: {condition: service_healthy}
+    # The indexer is the connected node with projection reads only. It
+    # backfills from the verified archive, follows the tip, and serves
+    # indexer RPC + browser API against the projections database. It
+    # holds no writer connection and cannot authorize actions. Rebuild
+    # derived tables any time with:
+    #   docker compose --profile indexer run --rm indexer workstream-reindex
+    command: [workstream-indexer, --metrics-port, '9090']
+    environment:
+      <<: *env
+      WORKSTREAM_NODE_RPC_PORT: '8546'
+      WORKSTREAM_API_BIND: '0.0.0.0'
+      WORKSTREAM_API_PORT: '8444'
+      WORKSTREAM_API_ORIGINS: 'https://localhost:8444'
+      WORKSTREAM_PROJECTIONS_SOCKET: /var/run/postgresql
+      WORKSTREAM_PROJECTIONS_PORT: '5432'
+      WORKSTREAM_PROJECTIONS_PASSWORD_FILE: /identity/pg.password
+    volumes: [jobs-socket:/var/run/postgresql:ro, indexer-id:/identity:ro, indexer-data:/data]
+    ports: ["8546:8546", "8444:8444"]
+
   prometheus:
     <<: *service
     image: prom/prometheus:v3.5.0
@@ -126,6 +158,8 @@ services:
 
 volumes:
   grafana-data:
+  indexer-id:
+  indexer-data:
   jobs-data:
   jobs-socket:
   db-secrets:

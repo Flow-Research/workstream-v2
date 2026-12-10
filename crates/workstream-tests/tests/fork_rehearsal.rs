@@ -86,7 +86,7 @@ async fn fork_activation_rehearsal_verifies_across_boundary_and_rejects_wrong_gu
     // Lagging verifier: starts at genesis and only syncs after height 4.
     let mut source = MemoryBlockSource::new();
     let mut built_blocks = Vec::new();
-    let mut lagging = Node::with_backend(
+    let lagging = Node::with_backend(
         stf.clone(),
         schedule.clone(),
         MemoryBlockSource::new(),

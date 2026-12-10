@@ -1,5 +1,17 @@
 # Checkpoint publication and restore policy (#127)
 
+Closure evidence: `python3 scripts/test-checkpoint-restore.py`
+(exit 0) exercises every crash window with one canonical outcome —
+`Proof-completion crash: keyed result durable, writer tip unchanged`,
+`DA-acceptance crash: object stored under stable key …, local tip
+still 2`, `DA replay: identical key and bytes, only the local
+checkpoint advanced`, `Local-commit crash: publication and checkpoint
+both durable`, `Commit replay: one canonical outcome, tip 4`, fresh
+restore (`Fresh restore: 4 archived blocks verified from genesis; tip
+and state root match trusted checkpoint`), and trust-policy rejection
+(`Checkpoint trust policy: mismatched checkpoint rejected after full
+archive verification`).
+
 This record defines the crash boundary between external publication and the
 writer's local tip commit. It applies to the connected runtime built from
 issues #124–#126.

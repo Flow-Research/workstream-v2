@@ -1,5 +1,17 @@
 # Object data availability (#126)
 
+Closure evidence: `python3 scripts/test-object-da.py` (exit 0) —
+producer-local bytes removed and the independent node fetches exact
+published bytes from the provider (`Independent node fetched and
+verified DA bytes without producer-local state`), provider outage
+defers publication with the verified tip unchanged (`Provider
+unavailable: publication deferred, verified tip unchanged`), and
+restore works from the provider's own retained store (`Provider
+restored from its own store: block 2 verified, 2 retained objects`).
+Content identity is the commitment key: conflicting overwrites are
+rejected by the adapter's conditional write (see `checkpoint-restore.md`
+DA-replay evidence).
+
 The `ObjectDaClient` adapter publishes blocks and direct transactions to any
 S3-compatible provider (MinIO locally, hosted S3-compatible services in
 production). It is selected when `WORKSTREAM_DA_ENDPOINT` is set; without that

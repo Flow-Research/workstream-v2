@@ -1,5 +1,10 @@
 # Browser-safe HTTPS API (#130)
 
+Closure evidence for #130 and the #132 explorer is recorded in
+[`closure-evidence-130-132.md`](./closure-evidence-130-132.md)
+(DoD-to-test mapping for contract vectors, session/idempotency/stale
+tests, and explorer deep-link/rebuild evidence).
+
 ## Decision
 
 A new `workstream-api` crate exposes a versioned HTTPS facade for browsers

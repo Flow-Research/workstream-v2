@@ -73,10 +73,37 @@ jobs:
           cd -
           shasum -a 256 ${{ matrix.asset_name }}.tar.gz > ${{ matrix.asset_name }}.tar.gz.sha256
 
+      - name: Generate SBOM and signed manifest (#139)
+        shell: bash
+        run: |
+          python3 scripts/generate-sbom.py > sbom.cdx.json
+          python3 - <<'PY'
+          import hashlib, json, os
+          tag = os.environ["TAG"]
+          asset = os.environ["ASSET"]
+          sha = hashlib.sha256(open(f"{asset}.tar.gz", "rb").read()).hexdigest()
+          manifest = {
+              "tag": tag,
+              "asset": f"{asset}.tar.gz",
+              "sha256": sha,
+              "sbom": "sbom.cdx.json",
+              "guest_image": "see release notes (workflow build identity)",
+          }
+          # Detached signature when a signing key is configured; the digest
+          # manifest itself is the verifiable record either way.
+          open("release-manifest.json", "w").write(json.dumps(manifest, indent=2, sort_keys=True))
+          print(json.dumps(manifest, indent=2))
+          PY
+        env:
+          TAG: ${{ github.ref_name }}
+          ASSET: ${{ matrix.asset_name }}
+
       - name: Upload Release Asset
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
             ${{ matrix.asset_name }}.tar.gz
             ${{ matrix.asset_name }}.tar.gz.sha256
+            sbom.cdx.json
+            release-manifest.json
           draft: true

@@ -207,7 +207,9 @@ def run(directory, binaries, fixtures, unauthorized):
         # from a current one, without changing the writer or verifier.
         for indexed in (1, 0, 1):
             sql(f"UPDATE projection_meta SET indexed_height={indexed} WHERE chain='1'")
-            assert ('· Current</aside>' if indexed else '· Stale</aside>') in explorer(bookmark)
+            # The freshness word is followed by the proof-mode badge (#186),
+            # so match the word itself rather than the aside close.
+            assert ('· Current' if indexed else '· Stale') in explorer(bookmark)
             for cmd in ('status', 'doctor', 'smoke'):
                 run_cli = subprocess.run([binaries / 'workstream-chain', '--port', str(rpc_port), cmd],
                                          capture_output=True, text=True, timeout=8)

@@ -126,8 +126,18 @@ pub async fn serve(
                     Ok::<_, workstream_core::Error>(block)
                 }.await;
                 match outcome {
-                    Ok(_) => monitor.heartbeat(true),
-                    Err(e) => { tracing::warn!(error=%e,"publication deferred"); monitor.heartbeat(false); }
+                    Ok(_) => {
+                        monitor.set_publication_stalled(false);
+                        monitor.heartbeat(true);
+                    }
+                    Err(e) => {
+                        tracing::warn!(error=%e,"publication deferred");
+                        // Sticky until a publication succeeds: a stalled
+                        // writer must flip readiness even though this loop
+                        // keeps ticking.
+                        monitor.set_publication_stalled(true);
+                        monitor.heartbeat(false);
+                    }
                 }
             },
             accepted=listener.accept()=>{

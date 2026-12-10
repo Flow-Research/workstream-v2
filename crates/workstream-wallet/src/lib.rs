@@ -19,6 +19,13 @@ impl Wallet {
     pub fn generate(chain_id: u64) -> Result<Self> {
         let mut seed = Zeroizing::new([0; 32]);
         getrandom::fill(&mut *seed).map_err(|e| Error::Crypto(e.to_string()))?;
+        Self::from_seed(chain_id, *seed)
+    }
+
+    /// Reconstruct a wallet from a 32-byte seed (e.g. a decrypted backup).
+    /// Deterministic: the same seed always yields the same account, which
+    /// is what the cross-language signing vectors pin down (#131).
+    pub fn from_seed(chain_id: u64, seed: [u8; 32]) -> Result<Self> {
         Ok(Self {
             key: SigningKey::from_bytes(&seed),
             chain_id,
@@ -73,6 +80,25 @@ impl Wallet {
         Ok(draft)
     }
 
+    /// Build the unsigned draft for review (network, account, nonce lane,
+    /// fee and actions are fixed here and cannot be rewritten at signing).
+    pub fn unsigned_draft(
+        &self,
+        seq: u64,
+        fee: FeeSpec,
+        actions: impl IntoIterator<Item = (workstream_core::ActionType, Vec<u8>)>,
+    ) -> Result<Transaction> {
+        let mut builder = TxBuilder::new()
+            .chain_id(self.chain_id)
+            .account(self.account())
+            .nonce(0, seq)
+            .fee(fee);
+        for (action_type, payload) in actions {
+            builder = builder.add_action(action_type, payload);
+        }
+        builder.build()
+    }
+
     /// Build and sign one or more actions for this wallet's default nonce lane.
     pub fn sign(
         &self,
@@ -80,15 +106,11 @@ impl Wallet {
         fee: FeeSpec,
         actions: impl IntoIterator<Item = Action>,
     ) -> Result<Transaction> {
-        let mut builder = TxBuilder::new()
-            .chain_id(self.chain_id)
-            .account(self.account())
-            .nonce(0, seq)
-            .fee(fee);
-        for action in actions {
-            builder = builder.add_action(action.action_type, action.payload);
-        }
-        let mut tx = builder.build()?;
+        let pairs = actions
+            .into_iter()
+            .map(|a| (a.action_type, a.payload))
+            .collect::<Vec<_>>();
+        let mut tx = self.unsigned_draft(seq, fee, pairs)?;
         sign_tx_ed25519(&mut tx, &self.key)?;
         TxValidator::new().validate(&tx)?;
         Ok(tx)

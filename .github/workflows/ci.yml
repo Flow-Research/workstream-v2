@@ -99,6 +99,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+      - name: Check advisory exceptions carry owner, expiry and trigger
+        run: python3 scripts/check-audit-exceptions.py
       - name: Install cargo-audit
         run: cargo install cargo-audit
       - name: Run security audit

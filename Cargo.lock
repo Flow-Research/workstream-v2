@@ -5618,6 +5618,7 @@ dependencies = [
  "async-trait",
  "clap",
  "ed25519-dalek",
+ "hex",
  "postcard",
  "serde",
  "serde_json",

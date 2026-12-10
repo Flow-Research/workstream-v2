@@ -42,6 +42,7 @@ and wallets. It is a **read/forward** boundary, never an authority:
 | GET | `/v1/reviews` | Review queue page |
 | GET | `/v1/receipts` | Verified receipt page |
 | GET | `/v1/events` | Projection event page |
+| GET | `/v1/transaction-events?tx_hash=0x…` | Events emitted by one transaction |
 | GET | `/v1/openapi.json` | OpenAPI 3.1 document |
 
 ## Proof mode (dev vs real receipts)
@@ -59,6 +60,41 @@ and `/v1/receipt` therefore also carry `proof_mode`:
 
 Clients must check `proof_mode` (equivalently, `real_receipts` is true
 only for `real`) before describing a receipt as a real proof.
+
+## Event schema
+
+Event rows (projection pages and `GET /v1/transaction-events`) carry
+`height`, `tx_index`, `ordinal`, `event_type`, raw payload `data` (hex),
+`tx_hash`, and — for known types — a `decoded` object with named fields
+(hash values `0x`-prefixed; `award` is a decimal string). Decodes mirror
+the STF's postcard encoders exactly and require the payload to consume
+every byte; unknown or malformed payloads omit `decoded` and keep the raw
+hex authoritative. Known types and fields:
+
+| `event_type` | `decoded` fields |
+|---|---|
+| `actor.registered` | `role` (`sponsor`/`worker`), `account` |
+| `actor.granted`, `actor.revoked` | `grantee`, `capability` (`ClaimWork`/`SubmitWork`) |
+| `actor.linked` | `task`, `grantee` |
+| `actor.suspended`, `actor.reactivated`, `actor.deactivated` | `account` |
+| `project.created`, `reputation.updated` | `project`, `owner` |
+| `guide.ingested` | `guide`, `project`, `version` |
+| `guide.activated` | `project`, `guide`, `version` |
+| `task.created` | `task`, `project` |
+| `task.screened` | `task`, `guide` |
+| `task.released` | `task`, `reason` |
+| `task.claimed`, `task.started` | `task`, `account` |
+| `bundle.prepared`, `bundle.admitted` | `bundle`, `task` |
+| `submission.created`, `revision.prepared` | `submission`, `task`, `bundle` |
+| `submission.routed`, `review.leased` | `lease`, `submission`, `reviewer` |
+| `review.decided` | `submission`, `record_index`, `decision` (`accept`/`needs_revision`/`reject`) |
+| `accept.finalized` | `submission`, `task`, `record_index` |
+| `award.fulfilled` | `task`, `worker`, `award` (decimal string) |
+| `policy.compiled`, `policy.approved` | `policy` |
+| `check.run` | `task`, `passed` (boolean) |
+
+The explorer receipt page renders the transaction's events in
+`[tx_index:ordinal]` order with type and decoded detail.
 
 ## Client generation
 

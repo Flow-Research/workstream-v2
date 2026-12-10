@@ -7,7 +7,7 @@
 //! submission of *already signed* bytes; there is no signing, witness, DA or
 //! P2P capability on this boundary.
 use crate::contract::{
-    ApiErrorBody, ChainData, PageData, ProofMode, ReceiptData, SubmitData, SubmitRequest,
+    ApiErrorBody, ChainData, ErrorCode, PageData, ProofMode, ReceiptData, SubmitData, SubmitRequest,
 };
 use async_trait::async_trait;
 
@@ -49,4 +49,15 @@ pub trait Backend: Send + Sync + 'static {
 
     /// Public archive/work metadata only, for the opt-in explorer.
     async fn lookup(&self, kind: &str, key: &str) -> Result<Vec<(String, String)>, ApiErrorBody>;
+
+    /// Events emitted by one transaction, in `[tx_index:ordinal]` order,
+    /// each with its decoded payload when the type is known. Defaults to
+    /// unsupported so existing backends keep compiling; the connected node
+    /// implements it over the projection.
+    async fn events_for_tx(&self, _tx_hash: &str) -> Result<serde_json::Value, ApiErrorBody> {
+        Err(ApiErrorBody::new(
+            ErrorCode::NotFound,
+            "per-transaction events unavailable",
+        ))
+    }
 }

@@ -94,7 +94,7 @@ function requireRequestId(value) {
   return value;
 }
 
-export function createGrantsFeature({ storage, windows, runtime, signer, onSigned }) {
+export function createGrantsFeature({ storage, windows, runtime, signer, onSigned, accountProvider }) {
   const read = async (key, fallback) => (await storage.get(key))[key] ?? fallback;
   const write = (key, value) => storage.set({ [key]: value });
   const queues = new Map();
@@ -242,7 +242,8 @@ export function createGrantsFeature({ storage, windows, runtime, signer, onSigne
           id,
           origin,
           chainId: CHAIN_ID,
-          account: MOCK_ACCOUNT,
+          // Vault account when unlocked (#174); mock only pre-vault pilot.
+          account: accountProvider ? await accountProvider() : MOCK_ACCOUNT,
           kind: "connect",
           decoded: { method: "connect", fields: ["origin", "chainId", "account"] },
           state: "pending",

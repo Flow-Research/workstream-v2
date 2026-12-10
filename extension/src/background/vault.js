@@ -221,7 +221,10 @@ export function createVaultFeature(options) {
           let result;
           switch (message.type) {
             case "vaultCreate":
-              result = await vault.create(message.passphrase);
+              result = await vault.create(
+                message.passphrase,
+                message.seed ? new Uint8Array(message.seed) : undefined,
+              );
               break;
             case "vaultUnlock":
               result = await vault.unlock(message.passphrase);

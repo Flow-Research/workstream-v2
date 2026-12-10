@@ -74,6 +74,9 @@ Pass `--metrics-port PORT` to any binary to get the loopback
 the only way standalone mode serves HTTP. For a connected multi-process
 chain, use Option 1 instead.
 
+The full JSON-RPC surface for both listeners (including the `rpc_methods`
+discovery call) is documented in [`docs/rpc-methods.md`](../rpc-methods.md).
+
 Override ports or log levels without editing the example configs:
 
 ```bash

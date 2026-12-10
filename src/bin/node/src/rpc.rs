@@ -28,6 +28,23 @@ use workstream_core::Error;
 
 use crate::EventIndexer;
 
+/// Methods served on the development/standalone listener. `rpc_methods`
+/// discovery reports exactly this set; privileged operator methods
+/// (build/prove/post/publish) are dispatched only on authenticated
+/// transports and are intentionally absent here.
+pub(crate) const DEVELOPMENT_METHODS: [&str; 10] = [
+    "rpc_methods",
+    "workstream.rpc_methods",
+    "workstream.sequencer.submitTransaction",
+    "workstream.sequencer.previewBlock",
+    "workstream.sequencer.getMempoolStatus",
+    "workstream.prover.getStatus",
+    "workstream.prover.getSupportedGuests",
+    "workstream.indexer.getEvents",
+    "workstream.indexer.getEventsByType",
+    "workstream.indexer.getStateRootAt",
+];
+
 #[async_trait::async_trait]
 pub(crate) trait LineEndpoint: Send + Sync + Clone + 'static {
     async fn line(&self, input: &str) -> JsonRpcResponse;
@@ -300,6 +317,7 @@ impl RpcServer {
         // The development socket is not a service identity. Deny new methods
         // by default rather than accidentally exporting an operator capability.
         match request.method.as_str() {
+            "rpc_methods" | "workstream.rpc_methods" => self.handle_request(&request).await,
             "workstream.sequencer.submitTransaction"
             | "workstream.sequencer.previewBlock"
             | "workstream.sequencer.getMempoolStatus"
@@ -325,6 +343,10 @@ impl RpcServer {
         params: Option<&Value>,
     ) -> std::result::Result<Value, RpcError> {
         match method {
+            "rpc_methods" | "workstream.rpc_methods" => Ok(json!({
+                "listener": "development",
+                "methods": DEVELOPMENT_METHODS,
+            })),
             "workstream.sequencer.submitTransaction" => {
                 let req = parse_params::<SubmitTxRequest>(params)?;
                 let resp = self
@@ -458,7 +480,7 @@ impl RpcServer {
             }
             _ => Err(RpcError::new(
                 RPC_ERROR_METHOD_NOT_FOUND,
-                format!("method not found: {method}"),
+                format!("method not found: {method}; call rpc_methods for discovery"),
             )),
         }
     }
@@ -564,7 +586,10 @@ mod tests {
             .await;
         let error = response.error.expect("error payload");
         assert_eq!(error.code, RPC_ERROR_METHOD_NOT_FOUND);
-        assert_eq!(error.message, "method not found: workstream.unknown.lookup");
+        assert_eq!(
+            error.message,
+            "method not found: workstream.unknown.lookup; call rpc_methods for discovery"
+        );
     }
 
     #[tokio::test]
@@ -648,6 +673,28 @@ mod tests {
             let request = json!({"jsonrpc":"2.0", "id":7, "method":method});
             let response = server.handle_line(&request.to_string()).await;
             assert_eq!(response.error.unwrap().code, RPC_ERROR_METHOD_NOT_FOUND);
+        }
+    }
+
+    #[tokio::test]
+    async fn development_listener_discovers_methods_via_rpc_methods() {
+        let server = in_memory_server();
+        for method in ["rpc_methods", "workstream.rpc_methods"] {
+            let request = json!({"jsonrpc": "2.0", "id": 9, "method": method});
+            let response = server.handle_line(&request.to_string()).await;
+            assert!(response.error.is_none(), "{method}: {response:?}");
+            let result = response.result.expect("discovery result");
+            assert_eq!(result["listener"], "development");
+            let methods: Vec<&str> = result["methods"]
+                .as_array()
+                .expect("methods array")
+                .iter()
+                .filter_map(|m| m.as_str())
+                .collect();
+            assert_eq!(methods, DEVELOPMENT_METHODS.to_vec());
+            assert!(methods.contains(&"workstream.sequencer.previewBlock"));
+            assert!(!methods.contains(&"workstream.sequencer.buildBlock"));
+            assert!(!methods.contains(&"workstream.prover.proveBlock"));
         }
     }
 

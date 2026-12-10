@@ -250,4 +250,246 @@ mod tests {
             tx_message_hash(&second).unwrap()
         );
     }
+
+    /// HTTP-level preview → sign → check → submit flow evidence (#134):
+    /// the preview binds network/account/nonce/fee + approval digest, a
+    /// tampered or re-signed-differently transaction is refused by
+    /// `/sponsor/check`, and retries resolve to one receipt.
+    #[tokio::test]
+    async fn sponsor_preview_sign_check_and_submit_flow() {
+        use axum::body::{to_bytes, Body};
+        use tower::ServiceExt;
+
+        // Minimal local fakes (server::tests fixtures are module-private).
+        #[derive(Clone)]
+        struct FlowBackend;
+        #[async_trait::async_trait]
+        impl crate::Backend for FlowBackend {
+            fn network(&self) -> String {
+                "1".into()
+            }
+            async fn heights(&self) -> (u64, u64) {
+                (0, 0)
+            }
+            async fn submit(
+                &self,
+                request: crate::SubmitRequest,
+            ) -> std::result::Result<crate::SubmitData, crate::ApiErrorBody> {
+                let tx: Transaction = serde_json::from_slice(&request.tx_bytes).map_err(|_| {
+                    crate::ApiErrorBody::new(
+                        crate::ErrorCode::InvalidTransaction,
+                        "invalid transaction",
+                    )
+                })?;
+                Ok(crate::SubmitData {
+                    tx_hash: tx_hash(&tx)
+                        .map_err(|_| {
+                            crate::ApiErrorBody::new(crate::ErrorCode::Internal, "hash failed")
+                        })?
+                        .to_string(),
+                    status: "Pending".into(),
+                    height: None,
+                })
+            }
+            async fn receipt(
+                &self,
+                tx_hash: &str,
+            ) -> std::result::Result<crate::ReceiptData, crate::ApiErrorBody> {
+                Ok(crate::ReceiptData {
+                    tx_hash: tx_hash.into(),
+                    status: "Pending".into(),
+                    height: Some(1),
+                    proof_mode: crate::ProofMode::Simulated,
+                })
+            }
+            async fn chain(&self) -> std::result::Result<crate::ChainData, crate::ApiErrorBody> {
+                Ok(crate::ChainData {
+                    height: 0,
+                    state_root: "0x0".into(),
+                    da_ref: None,
+                    indexed_height: 0,
+                    lag: 0,
+                    stale: false,
+                    proof_mode: crate::ProofMode::Simulated,
+                })
+            }
+            async fn page(
+                &self,
+                kind: &str,
+                _cursor: &str,
+                _limit: u64,
+            ) -> std::result::Result<crate::PageData, crate::ApiErrorBody> {
+                Ok(crate::PageData {
+                    kind: kind.into(),
+                    items: vec![],
+                    next_cursor: None,
+                    stale: false,
+                })
+            }
+            async fn lookup(
+                &self,
+                _kind: &str,
+                _key: &str,
+            ) -> std::result::Result<Vec<(String, String)>, crate::ApiErrorBody> {
+                Ok(vec![])
+            }
+        }
+
+        let key = ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]);
+        let account = workstream_core::Hash::sha256(key.verifying_key().as_bytes());
+        let config = crate::server::ApiConfig {
+            evidence: None,
+            explorer: true,
+            workspace_login: None,
+            allowed_origins: vec!["https://app.example".into()],
+            session_ttl: std::time::Duration::from_secs(300),
+            max_body_bytes: 256 * 1024,
+        };
+        let state = crate::server::ApiState::new(FlowBackend, config);
+        let app = crate::server::router(state);
+
+        // Preview: network, account, nonce and digest are all rendered.
+        let form = format!("action=register&account={}&nonce=0", account.to_hex());
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/sponsor/preview")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(Body::from(form))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(html.contains("Approval digest:"), "{html}");
+        assert!(html.contains("Network 1"), "{html}");
+        assert!(html.contains("Outcome history"), "{html}");
+        let digest = html
+            .split("id=\"digest\">")
+            .nth(1)
+            .and_then(|s| s.split('<').next())
+            .expect("digest rendered")
+            .trim()
+            .to_string();
+        let draft_escaped = html
+            .split("aria-label=\"Unsigned transaction\"")
+            .nth(1)
+            .and_then(|s| s.split('>').nth(1))
+            .and_then(|s| s.split('<').next())
+            .expect("unsigned draft rendered")
+            .trim();
+        // The draft is HTML-escaped inside the textarea (&quot; etc.).
+        let draft_json = draft_escaped
+            .replace("&quot;", "\"")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">");
+        let mut draft: Transaction = serde_json::from_str(&draft_json).unwrap();
+        assert_eq!(draft.chain_id, 1);
+        assert_eq!(draft.account, account);
+        assert_eq!(draft.nonce.seq, 0);
+
+        // Sign locally exactly as the wallet CLI does.
+        workstream_crypto::signature::sign_tx_ed25519(&mut draft, &key).unwrap();
+        let signed = serde_json::to_vec(&draft).unwrap();
+
+        // Check accepts the exact signed bytes for this digest...
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/sponsor/check/{digest}"))
+                    .body(Body::from(signed.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let hash = {
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+
+        // ...and refuses the same transaction under a different digest, or
+        // a tampered fee under the approved digest (no silent re-sign).
+        let wrong = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/sponsor/check/{}", "00".repeat(32)))
+                    .body(Body::from(signed.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), axum::http::StatusCode::CONFLICT);
+        let mut tampered = draft.clone();
+        tampered.fee.max_fee = 999_999;
+        let response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(format!("/sponsor/check/{digest}"))
+                    .body(Body::from(serde_json::to_vec(&tampered).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+
+        // Submit twice with the receipt hash as the idempotency key: the
+        // second submission resolves to the same receipt, never a second
+        // action.
+        let session_response = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/v1/session")
+                    .header("x-request-id", "sponsor-flow-session")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let session_bytes = to_bytes(session_response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let session_json: serde_json::Value = serde_json::from_slice(&session_bytes).unwrap();
+        let token = session_json["data"]["token"].as_str().unwrap().to_string();
+        let submit_body = serde_json::json!({
+            "version": 1, "api_version": 1,
+            "tx_bytes": signed,
+        });
+        let mut hashes = Vec::new();
+        for _ in 0..2 {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/v1/submit")
+                        .header("authorization", format!("Bearer {token}"))
+                        .header("x-request-id", &hash)
+                        .header("content-type", "application/json")
+                        .body(Body::from(submit_body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            hashes.push(body["data"]["tx_hash"].as_str().unwrap().to_string());
+        }
+        assert_eq!(hashes[0], hashes[1]);
+        assert_eq!(hashes[0], hash);
+    }
 }

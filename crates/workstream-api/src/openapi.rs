@@ -64,25 +64,32 @@ pub fn document() -> Value {
             "stale": { "type": "boolean" }
         }
     });
+    let proof_mode = json!({
+        "type": "string",
+        "enum": ["simulated", "real"],
+        "description": "Proof production mode of the node: simulated (in-memory development backend, no real zkVM proof) or real (RISC Zero guest)."
+    });
     let receipt = json!({
         "type": "object",
-        "required": ["tx_hash", "status", "height"],
+        "required": ["tx_hash", "status", "height", "proof_mode"],
         "properties": {
             "tx_hash": { "type": "string" },
             "status": { "type": "string" },
-            "height": { "type": ["integer", "null"], "format": "uint64" }
+            "height": { "type": ["integer", "null"], "format": "uint64" },
+            "proof_mode": proof_mode.clone()
         }
     });
     let chain = json!({
         "type": "object",
-        "required": ["height", "state_root", "da_ref", "indexed_height", "lag", "stale"],
+        "required": ["height", "state_root", "da_ref", "indexed_height", "lag", "stale", "proof_mode"],
         "properties": {
             "height": { "type": "integer", "format": "uint64" },
             "state_root": { "type": "string" },
             "da_ref": { "type": ["string", "null"] },
             "indexed_height": { "type": "integer", "format": "uint64" },
             "lag": { "type": "integer", "format": "uint64" },
-            "stale": { "type": "boolean" }
+            "stale": { "type": "boolean" },
+            "proof_mode": proof_mode.clone()
         }
     });
     let session = json!({

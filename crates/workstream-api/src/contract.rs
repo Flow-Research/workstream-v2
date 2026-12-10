@@ -171,11 +171,44 @@ pub struct SubmitData {
     pub height: Option<u64>,
 }
 
+/// How block-transition proofs are produced by this node.
+///
+/// Sourced from the runtime profile selected at startup: a node running
+/// the in-memory development backend reports `Simulated`, a node proving
+/// through the real RISC Zero guest reports `Real`. Clients must check
+/// this before describing a receipt as a real zkVM proof.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProofMode {
+    /// In-memory development backend; no real zkVM proof exists.
+    #[default]
+    Simulated,
+    /// Real RISC Zero guest proofs.
+    Real,
+}
+
+impl ProofMode {
+    /// Whether receipts from this node carry real zkVM proofs.
+    pub fn real_receipts(&self) -> bool {
+        matches!(self, ProofMode::Real)
+    }
+
+    /// Stable wire value (`"simulated"` / `"real"`).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ProofMode::Simulated => "simulated",
+            ProofMode::Real => "real",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptData {
     pub tx_hash: String,
     pub status: String,
     pub height: Option<u64>,
+    /// Proof production mode of the node that produced this receipt.
+    pub proof_mode: ProofMode,
 }
 
 /// Chain status read from the verifier and projection cursor.
@@ -188,6 +221,8 @@ pub struct ChainData {
     pub lag: u64,
     /// True when the projection cursor is behind the verified tip.
     pub stale: bool,
+    /// Proof production mode of this node (see [`ProofMode`]).
+    pub proof_mode: ProofMode,
 }
 
 /// One page of a projection read model.

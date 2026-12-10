@@ -6,7 +6,9 @@
 //! privileged services. The trait deliberately exposes only read models and
 //! submission of *already signed* bytes; there is no signing, witness, DA or
 //! P2P capability on this boundary.
-use crate::contract::{ApiErrorBody, ChainData, PageData, ReceiptData, SubmitData, SubmitRequest};
+use crate::contract::{
+    ApiErrorBody, ChainData, PageData, ProofMode, ReceiptData, SubmitData, SubmitRequest,
+};
 use async_trait::async_trait;
 
 /// Capabilities the HTTPS API is allowed to call. Implementations must fail
@@ -16,6 +18,14 @@ use async_trait::async_trait;
 pub trait Backend: Send + Sync + 'static {
     /// Logical network identifier reported in every response envelope.
     fn network(&self) -> String;
+
+    /// Proof production mode of this node, disclosed on chain and receipt
+    /// DTOs so simulated development receipts cannot be mistaken for real
+    /// zkVM proofs. Defaults to `Simulated` (fail-closed): a backend only
+    /// reports `Real` when its proofs come from the real guest.
+    fn proof_mode(&self) -> ProofMode {
+        ProofMode::Simulated
+    }
 
     /// Current `(read_height, indexed_height)` used to stamp envelopes. Cheap:
     /// backed by the verifier's watch channel and the projection cursor.

@@ -54,10 +54,18 @@ export interface SubmitData {
   height: number | null;
 }
 
+/**
+ * Proof production mode of the node. `simulated` = in-memory development
+ * backend (no real zkVM proof exists); `real` = RISC Zero guest proofs.
+ * Check this before describing a receipt as a real proof.
+ */
+export type ProofMode = "simulated" | "real";
+
 export interface ReceiptData {
   tx_hash: string;
   status: string;
   height: number | null;
+  proof_mode: ProofMode;
 }
 
 export interface ChainData {
@@ -67,6 +75,7 @@ export interface ChainData {
   indexed_height: number;
   lag: number;
   stale: boolean;
+  proof_mode: ProofMode;
 }
 
 export interface PageData {

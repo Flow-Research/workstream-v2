@@ -17,6 +17,11 @@ impl ZkvmBackend for WorkerBackend {
     fn verify_block_transition(&self, t: &ProveBlockTransition, p: &ZkProof) -> Result<bool> {
         self.verifier.verify_block_transition(t, p)
     }
+    fn is_simulated(&self) -> bool {
+        // Proving is delegated to the worker, whose backend is selected by
+        // the same runtime profile as the verifier configured here.
+        self.verifier.is_simulated()
+    }
 }
 pub async fn serve(dir: &Path, chain: u64, prover: Prover, monitor: Arc<Monitor>) -> Result<()> {
     let tls = ipc::tls::Server::load()?;

@@ -129,6 +129,12 @@ impl Prover {
     pub fn backend(&self) -> Arc<dyn ZkvmBackend> {
         self.backend.clone()
     }
+
+    /// Whether this prover produces simulated development proofs instead of
+    /// real RISC Zero receipts (selected by the runtime profile at startup).
+    pub fn is_simulated(&self) -> bool {
+        self.backend.is_simulated()
+    }
 }
 
 impl Default for Prover {
@@ -346,6 +352,10 @@ impl Default for RiscZeroBackend {
 
 #[async_trait]
 impl ZkvmBackend for RiscZeroBackend {
+    fn is_simulated(&self) -> bool {
+        false
+    }
+
     async fn prove_block_transition(&self, transition: &ProveBlockTransition) -> Result<ZkProof> {
         transition.validate()?;
         let state = decode_witness(&transition.backend_witness)?;

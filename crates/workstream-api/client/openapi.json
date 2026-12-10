@@ -66,6 +66,14 @@
                               "format": "uint64",
                               "type": "integer"
                             },
+                            "proof_mode": {
+                              "description": "Proof production mode of the node: simulated (in-memory development backend, no real zkVM proof) or real (RISC Zero guest).",
+                              "enum": [
+                                "simulated",
+                                "real"
+                              ],
+                              "type": "string"
+                            },
                             "stale": {
                               "type": "boolean"
                             },
@@ -79,7 +87,8 @@
                             "da_ref",
                             "indexed_height",
                             "lag",
-                            "stale"
+                            "stale",
+                            "proof_mode"
                           ],
                           "type": "object"
                         },
@@ -550,6 +559,14 @@
                                 "null"
                               ]
                             },
+                            "proof_mode": {
+                              "description": "Proof production mode of the node: simulated (in-memory development backend, no real zkVM proof) or real (RISC Zero guest).",
+                              "enum": [
+                                "simulated",
+                                "real"
+                              ],
+                              "type": "string"
+                            },
                             "status": {
                               "type": "string"
                             },
@@ -560,7 +577,8 @@
                           "required": [
                             "tx_hash",
                             "status",
-                            "height"
+                            "height",
+                            "proof_mode"
                           ],
                           "type": "object"
                         },

@@ -181,6 +181,17 @@ impl Backend for NodeApiBackend {
         })
     }
 
+    async fn events_for_tx(&self, tx_hash: &str) -> Result<serde_json::Value, ApiErrorBody> {
+        let projection = self.projection.as_ref().ok_or_else(|| {
+            ApiErrorBody::new(ErrorCode::StaleProjection, "projection unavailable")
+        })?;
+        let id = parse_hash(tx_hash)?;
+        projection.events_for_tx(&id).await.map_err(|e| match e {
+            Error::Validation(_) => ApiErrorBody::new(ErrorCode::InvalidRequest, "invalid lookup"),
+            _ => ApiErrorBody::new(ErrorCode::Internal, "archive unavailable"),
+        })
+    }
+
     async fn page(&self, kind: &str, cursor: &str, limit: u64) -> Result<PageData, ApiErrorBody> {
         // Only projection kinds declared in the OpenAPI contract are legal.
         if !matches!(kind, "events" | "work_items" | "reviews" | "receipts") {

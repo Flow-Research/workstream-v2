@@ -17,6 +17,8 @@ use workstream_tx::TxValidator;
 use crate::policy::{OracleInput, Policy, PolicyError};
 
 pub(crate) mod authz;
+pub mod events;
+pub use events::{decode_event, decoded_event};
 pub mod governance;
 pub mod handlers;
 pub mod notes;

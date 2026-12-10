@@ -248,6 +248,28 @@ pub fn document() -> Value {
                     }
                 }
             },
+            "/v1/transaction-events": {
+                "get": {
+                    "summary": "Events emitted by one transaction, decoded when the type is known",
+                    "operationId": "getTransactionEvents",
+                    "security": bearer,
+                    "parameters": [
+                        req_id.clone(),
+                        { "name": "tx_hash", "in": "query", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": {
+                        "200": { "description": "Per-transaction events", "content": { "application/json": { "schema": envelope(json!({
+                            "type": "object",
+                            "required": ["tx_hash", "events"],
+                            "properties": {
+                                "tx_hash": { "type": "string" },
+                                "events": { "type": "array", "items": { "type": "object" } }
+                            }
+                        })) } } },
+                        "401": err_ref.clone(), "404": err_ref.clone(), "503": err_ref.clone()
+                    }
+                }
+            },
             "/v1/openapi.json": {
                 "get": {
                     "summary": "This document",

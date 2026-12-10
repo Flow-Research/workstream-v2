@@ -196,4 +196,11 @@ export class WorkstreamClient {
   events(cursor?: string, limit?: number): Promise<Envelope<PageData>> {
     return this.call<PageData>("GET", "/v1/events", { cursor, limit });
   }
+
+  /** Events emitted by one transaction, decoded when the type is known. */
+  transactionEvents(txHash: string): Promise<
+    Envelope<{ tx_hash: string; events: Record<string, unknown>[] }>
+  > {
+    return this.call("GET", "/v1/transaction-events", { tx_hash: txHash });
+  }
 }

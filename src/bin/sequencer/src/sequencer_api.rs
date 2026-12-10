@@ -80,8 +80,10 @@ impl SequencerApi for SequencerApiImpl {
 
     async fn preview_block(&self, req: BuildBlockRequest) -> Result<BlockHeaderDraft> {
         req.validate()?;
-        let mut sequencer = self.lock()?.clone();
-        let block = sequencer.build_block(req.max_txs)?;
+        // Non-mutating: the inherent preview builds on a staged clone, so the
+        // locked sequencer's tip, state, mempool and seen set are untouched.
+        let sequencer = self.lock()?;
+        let block = sequencer.preview_block(req.max_txs)?;
         let block_hash = crate::header_hash(&block.header)?;
         Ok(BlockHeaderDraft {
             version: 1,
@@ -89,6 +91,7 @@ impl SequencerApi for SequencerApiImpl {
             block_hash: *block_hash.as_bytes(),
             tx_count: block.transactions.len() as u32,
             state_root: *block.header.state_root.smt_root.as_bytes(),
+            preview: true,
         })
     }
 }

@@ -301,6 +301,7 @@ impl RpcServer {
         // by default rather than accidentally exporting an operator capability.
         match request.method.as_str() {
             "workstream.sequencer.submitTransaction"
+            | "workstream.sequencer.previewBlock"
             | "workstream.sequencer.getMempoolStatus"
             | "workstream.prover.getStatus"
             | "workstream.prover.getSupportedGuests"
@@ -648,6 +649,24 @@ mod tests {
             let response = server.handle_line(&request.to_string()).await;
             assert_eq!(response.error.unwrap().code, RPC_ERROR_METHOD_NOT_FOUND);
         }
+    }
+
+    #[tokio::test]
+    async fn development_listener_serves_non_mutating_preview() {
+        let server = in_memory_server();
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "workstream.sequencer.previewBlock",
+            "params": {"version": 1, "api_version": 1, "max_txs": 1}
+        });
+        let first = server.handle_line(&request.to_string()).await;
+        assert!(first.error.is_none(), "preview should be served: {first:?}");
+        let result = first.result.expect("preview result");
+        assert_eq!(result["preview"], true);
+        assert_eq!(result["tx_count"], 0);
+        let second = server.handle_line(&request.to_string()).await;
+        assert_eq!(second.result.expect("preview result"), result);
     }
 
     #[tokio::test]

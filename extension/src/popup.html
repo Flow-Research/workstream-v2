@@ -57,9 +57,16 @@
 
           <div class="info-card">
             <h3>Pilot status</h3>
-            <div class="kv"><span>Signer</span><span>Mock pilot</span></div>
-            <div class="kv"><span>Storage</span><span>Local extension</span></div>
+            <div class="kv"><span>Signer</span><span id="vault-state">Locked</span></div>
+            <div class="kv"><span>Storage</span><span>Encrypted local vault</span></div>
             <div class="kv"><span>Verification</span><span>API receipt</span></div>
+            <div class="vault-controls">
+              <input id="vault-passphrase" type="password" autocomplete="current-password" aria-label="Vault passphrase" placeholder="Passphrase" />
+              <button id="vault-create" type="button" class="action-btn">Create vault</button>
+              <button id="vault-unlock" type="button" class="action-btn">Unlock</button>
+              <button id="vault-lock" type="button" class="action-btn">Lock</button>
+              <p id="vault-account" class="vault-account" aria-live="polite"></p>
+            </div>
           </div>
 
           <div class="info-card">

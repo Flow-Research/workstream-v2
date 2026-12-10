@@ -1,5 +1,18 @@
 # Verified-block projections (#128)
 
+Closure evidence: `python3 scripts/test-projections.py` (exit 0)
+exercises every DoD item below — mid-batch crash rollback (`Mid-batch
+crash: projection cursor and rows both rolled back`), restart replay
+without duplication (`Mid-batch restart: verifier replayed block 1 and
+indexed it once`), wipe/rebuild equality (`Wipe/rebuild: all five
+projection tables match the original snapshot`), forged-row authority
+(`Projection authority: forged grant visible in read model, chain
+rejected the action`; `Authority rebuild: forged projection row
+removed; authoritative tip unchanged`), and stale/current read
+distinction via cursor manipulation. Implementation:
+`src/bin/node/src/projection.rs` (`Projection::apply` commits rows +
+cursor in one transaction with height-continuity checks).
+
 PostgreSQL projections index verifier-accepted blocks after full proof, fork,
 execution, and state-root verification. They are derived views only: the state
 transition function, writer admission, receipt authority, and verifier never

@@ -123,3 +123,172 @@ pub(super) fn routes<B: Backend>() -> Router<Arc<ApiState<B>>> {
 async fn home<B: Backend>(State(s): State<Arc<ApiState<B>>>) -> Html<String> {
     Html(include_str!("worker.html").replace("@NETWORK@", &explorer::text(&s.backend.network())))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use tower::ServiceExt;
+    use workstream_core::Transaction;
+
+    #[derive(Clone)]
+    struct WorkerBackend;
+    #[async_trait::async_trait]
+    impl Backend for WorkerBackend {
+        fn network(&self) -> String {
+            "1".into()
+        }
+        async fn heights(&self) -> (u64, u64) {
+            (7, 6)
+        }
+        async fn submit(
+            &self,
+            _request: crate::SubmitRequest,
+        ) -> std::result::Result<crate::SubmitData, crate::ApiErrorBody> {
+            Ok(crate::SubmitData {
+                tx_hash: "0xabc".into(),
+                status: "Pending".into(),
+                height: None,
+            })
+        }
+        async fn receipt(
+            &self,
+            tx_hash: &str,
+        ) -> std::result::Result<crate::ReceiptData, crate::ApiErrorBody> {
+            Ok(crate::ReceiptData {
+                tx_hash: tx_hash.into(),
+                status: "Pending".into(),
+                height: Some(1),
+                proof_mode: crate::ProofMode::Simulated,
+            })
+        }
+        async fn chain(&self) -> std::result::Result<crate::ChainData, crate::ApiErrorBody> {
+            Ok(crate::ChainData {
+                height: 7,
+                state_root: "0x0".into(),
+                da_ref: None,
+                indexed_height: 6,
+                lag: 1,
+                stale: true,
+                proof_mode: crate::ProofMode::Simulated,
+            })
+        }
+        async fn page(
+            &self,
+            kind: &str,
+            _cursor: &str,
+            _limit: u64,
+        ) -> std::result::Result<crate::PageData, crate::ApiErrorBody> {
+            Ok(crate::PageData {
+                kind: kind.into(),
+                items: vec![],
+                next_cursor: None,
+                stale: true,
+            })
+        }
+        async fn lookup(
+            &self,
+            kind: &str,
+            key: &str,
+        ) -> std::result::Result<Vec<(String, String)>, crate::ApiErrorBody> {
+            assert_eq!(kind, "worker");
+            Ok(vec![(key.to_string(), "task.claimed".into())])
+        }
+    }
+
+    fn app() -> Router {
+        let config = crate::server::ApiConfig {
+            evidence: None,
+            explorer: true,
+            workspace_login: None,
+            allowed_origins: vec!["https://app.example".into()],
+            session_ttl: std::time::Duration::from_secs(300),
+            max_body_bytes: 256 * 1024,
+        };
+        crate::server::router(crate::server::ApiState::new(WorkerBackend, config))
+    }
+
+    #[tokio::test]
+    async fn worker_previews_cover_claim_start_bundle_and_submit() {
+        let app = app();
+        let account = "11".repeat(32);
+        let task = "22".repeat(32);
+        let content = "33".repeat(32);
+        for (action, expected) in [
+            ("claim", ActionType::TaskClaim),
+            ("start", ActionType::TaskStart),
+            ("bundle", ActionType::BundleAdmit),
+            ("submit", ActionType::SubmissionCreate),
+        ] {
+            let form =
+                format!("account={account}&task={task}&nonce=3&action={action}&content={content}");
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/worker/preview")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(Body::from(form))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::OK, "{action}");
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let draft: Transaction =
+                serde_json::from_str(value["draft"].as_str().unwrap()).unwrap();
+            assert_eq!(draft.chain_id, 1);
+            assert_eq!(draft.nonce.seq, 3);
+            assert_eq!(draft.actions.len(), 1);
+            assert_eq!(draft.actions[0].action_type, expected);
+            assert_eq!(
+                value["digest"].as_str().unwrap(),
+                tx_message_hash(&draft).unwrap().to_string()
+            );
+            assert!(draft.signature.is_none() && draft.public_key.is_none());
+        }
+        // Unknown actions and malformed hashes fail closed.
+        for form in [
+            format!("account={account}&task={task}&nonce=3&action=drain&content={content}"),
+            format!("account=zz&task={task}&nonce=3&action=claim&content={content}"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .method("POST")
+                        .uri("/worker/preview")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(Body::from(form))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
+    async fn worker_task_lookup_reports_verified_and_indexed_heights() {
+        let app = app();
+        let account = "11".repeat(32);
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/worker/tasks/{account}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["verified"], 7);
+        assert_eq!(value["indexed"], 6);
+        assert_eq!(value["rows"][0][0], account);
+        assert_eq!(value["rows"][0][1], "task.claimed");
+    }
+}

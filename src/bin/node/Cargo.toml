@@ -37,6 +37,7 @@ clap = { workspace = true }
 tracing = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+hex = { workspace = true }
 tokio-postgres = "0.7"
 
 [dev-dependencies]

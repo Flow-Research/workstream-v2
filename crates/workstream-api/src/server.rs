@@ -525,6 +525,25 @@ async fn receipt<B: Backend>(
     json_body(StatusCode::OK, serialize(&env))
 }
 
+async fn transaction_events<B: Backend>(
+    State(state): State<Arc<ApiState<B>>>,
+    Extension(meta): Extension<RequestMeta>,
+    Query(query): Query<ReceiptQuery>,
+) -> Response {
+    let data = match state.backend.events_for_tx(&query.tx_hash).await {
+        Ok(data) => data,
+        Err(error) => return envelope_error(&meta, error),
+    };
+    let env = Envelope::ok(
+        &meta.request_id,
+        &meta.network,
+        meta.read_height,
+        meta.indexed_height,
+        data,
+    );
+    json_body(StatusCode::OK, serialize(&env))
+}
+
 async fn chain<B: Backend>(
     State(state): State<Arc<ApiState<B>>>,
     Extension(meta): Extension<RequestMeta>,
@@ -634,6 +653,7 @@ pub fn router<B: Backend>(state: Arc<ApiState<B>>) -> Router {
         .route("/v1/reviews", get(reviews::<B>))
         .route("/v1/receipts", get(receipts::<B>))
         .route("/v1/events", get(events::<B>))
+        .route("/v1/transaction-events", get(transaction_events::<B>))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             move |s: State<Arc<ApiState<B>>>, r: Request, n: Next| context(s, r, n, true),
@@ -739,7 +759,7 @@ mod tests {
     use crate::contract::ProofMode;
     use async_trait::async_trait;
     use axum::body::{to_bytes, Body};
-    use serde_json::Value;
+    use serde_json::{json, Value};
     use tower::ServiceExt;
 
     #[derive(Clone)]
@@ -805,6 +825,21 @@ mod tests {
                 proof_mode: self.proof_mode,
             })
         }
+        async fn events_for_tx(&self, tx_hash: &str) -> Result<Value, ApiErrorBody> {
+            Ok(json!({
+                "tx_hash": tx_hash,
+                "events": [{
+                    "height": 1,
+                    "tx_index": 0,
+                    "ordinal": 0,
+                    "event_type": "actor.registered",
+                    "data": "00",
+                    "tx_hash": tx_hash,
+                    "decoded": {"role": "sponsor", "account": "0xabc"},
+                }],
+            }))
+        }
+
         async fn page(
             &self,
             kind: &str,
@@ -934,6 +969,24 @@ mod tests {
             assert_eq!(body["data"]["proof_mode"], expected);
             assert_eq!(body["data"]["status"], "Verified");
 
+            // Per-transaction events carry the decoded payload (issue #189).
+            let events_uri = format!("/v1/transaction-events?tx_hash={}", "a".repeat(64));
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(events_uri)
+                        .header("authorization", format!("Bearer {token}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = json_body(response).await;
+            assert_eq!(body["data"]["events"][0]["decoded"]["role"], "sponsor");
+            assert_eq!(body["data"]["events"][0]["event_type"], "actor.registered");
+
             let response = app
                 .clone()
                 .oneshot(
@@ -953,6 +1006,26 @@ mod tests {
             } else {
                 assert!(html.contains("Simulated proof (dev)"), "{html}");
             }
+
+            // The receipt explorer page groups that transaction's events.
+            let explorer_uri = format!("/explorer?kind=receipt&key={}", "a".repeat(64));
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(explorer_uri)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let html = String::from_utf8(bytes.to_vec()).unwrap();
+            assert!(html.contains("<h2>Events</h2>"), "{html}");
+            assert!(html.contains("[0:0]"), "{html}");
+            assert!(html.contains("actor.registered"), "{html}");
+            assert!(html.contains("role="), "{html}");
         }
     }
 

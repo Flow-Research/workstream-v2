@@ -7,6 +7,7 @@
 //! state transition function; they cannot authorize a transaction.
 use std::path::Path;
 
+use hex::FromHex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::{types::ToSql, Client, Config, NoTls, Transaction};
@@ -527,6 +528,69 @@ impl Projection {
         })
     }
 
+    /// State root recorded in the verified block header at `height`, if that
+    /// block is archived. Mirrors the standalone indexer's `state_root_at`.
+    pub async fn state_root_at(&self, height: u64) -> Result<Option<StateRoot>> {
+        let height =
+            i64::try_from(height).map_err(|_| Error::Validation("invalid height".into()))?;
+        let client = self.client.lock().await;
+        let row = client
+            .query_opt(
+                "SELECT block FROM verified_blocks WHERE chain=$1 AND height=$2",
+                &[&self.chain, &height],
+            )
+            .await
+            .map_err(db)?;
+        match row {
+            Some(row) => {
+                let block: Block = decode(row.get::<_, &[u8]>(0))?;
+                Ok(Some(block.header.state_root))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Events emitted by one transaction, in `[tx_index:ordinal]` order,
+    /// each with its decoded payload when the type is known (issue #189).
+    pub async fn events_for_tx(&self, tx_hash: &H256) -> Result<Value> {
+        let client = self.client.lock().await;
+        let rows = client
+            .query(
+                "SELECT height,tx_index,ordinal,event_type,encode(data,'hex'),encode(tx_hash,'hex') \
+                 FROM projection_events WHERE chain=$1 AND tx_hash=$2 \
+                 ORDER BY height,tx_index,ordinal LIMIT 250",
+                &[&self.chain, &tx_hash.as_bytes().as_slice()],
+            )
+            .await
+            .map_err(db)?;
+        let mut items = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let event_type: String = row.get(3);
+            let data_hex: String = row.get(4);
+            let mut item = json!({
+                "height": u64::try_from(row.get::<_, i64>(0).max(0)).unwrap_or(0),
+                "tx_index": u32::try_from(row.get::<_, i64>(1).max(0)).unwrap_or(0),
+                "ordinal": u32::try_from(row.get::<_, i64>(2).max(0)).unwrap_or(0),
+                "event_type": event_type,
+                "data": data_hex,
+                "tx_hash": row.get::<_, String>(5),
+            });
+            if let (Some(event_type), Some(data_hex)) =
+                (item["event_type"].as_str(), item["data"].as_str())
+            {
+                if let Ok(bytes) = Vec::<u8>::from_hex(data_hex) {
+                    if let Some(decoded) = workstream_stf::decode_event(event_type, &bytes) {
+                        item.as_object_mut()
+                            .expect("item is an object")
+                            .insert("decoded".into(), decoded);
+                    }
+                }
+            }
+            items.push(item);
+        }
+        Ok(json!({"tx_hash": format!("0x{}", tx_hash.to_hex()), "events": items}))
+    }
+
     /// Expose archive metadata, never the archived transaction or proof bytes.
     pub async fn lookup(&self, kind: &str, key: &str) -> Result<Vec<(String, String)>> {
         let invalid = || Error::Validation("invalid explorer lookup".into());
@@ -725,6 +789,22 @@ impl Projection {
                 object.insert("height".into(), json!(last.height));
                 object.insert("tx_index".into(), json!(last.tx_index));
                 object.insert("ordinal".into(), json!(last.ordinal));
+                // Human-readable payload for known event types (issue #189);
+                // raw hex `data` stays authoritative for unknown/malformed.
+                if kind == "events" {
+                    let decoded = object
+                        .get("event_type")
+                        .and_then(Value::as_str)
+                        .zip(object.get("data").and_then(Value::as_str))
+                        .and_then(|(event_type, data_hex)| {
+                            Vec::<u8>::from_hex(data_hex)
+                                .ok()
+                                .and_then(|bytes| workstream_stf::decode_event(event_type, &bytes))
+                        });
+                    if let Some(decoded) = decoded {
+                        object.insert("decoded".into(), decoded);
+                    }
+                }
             }
             items.push(value);
         }

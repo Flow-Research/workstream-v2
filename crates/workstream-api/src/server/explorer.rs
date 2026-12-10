@@ -71,6 +71,38 @@ async fn results<B: Backend>(backend: &B, q: &Search) -> Result<String, ApiError
                 )
                 .unwrap();
             }
+            // Per-transaction events in emission order (issue #189). A
+            // backend without a projection simply omits the section.
+            if let Ok(events) = backend.events_for_tx(&q.key).await {
+                write!(html, "<h2>Events</h2>").unwrap();
+                match events["events"].as_array() {
+                    Some(items) if !items.is_empty() => {
+                        html.push_str("<ol>");
+                        for item in items {
+                            let position = format!(
+                                "[{}:{}]",
+                                item["tx_index"].as_u64().unwrap_or(0),
+                                item["ordinal"].as_u64().unwrap_or(0)
+                            );
+                            let event_type = text(item["event_type"].as_str().unwrap_or(""));
+                            let detail = match item["decoded"].as_object() {
+                                Some(decoded) => text(
+                                    &decoded
+                                        .iter()
+                                        .map(|(k, v)| format!("{k}={v}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                ),
+                                None => text(item["data"].as_str().unwrap_or("")),
+                            };
+                            write!(html, "<li>{position} <b>{event_type}</b> {detail}</li>")
+                                .unwrap();
+                        }
+                        html.push_str("</ol>");
+                    }
+                    _ => html.push_str("<p>No events recorded for this transaction.</p>"),
+                }
+            }
         }
         "block" | "task" | "account" => {
             if !(if q.kind == "block" {

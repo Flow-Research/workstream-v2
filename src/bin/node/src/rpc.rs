@@ -28,6 +28,23 @@ use workstream_core::Error;
 
 use crate::EventIndexer;
 
+/// Methods served on the development/standalone listener. `rpc_methods`
+/// discovery reports exactly this set; privileged operator methods
+/// (build/prove/post/publish) are dispatched only on authenticated
+/// transports and are intentionally absent here.
+pub(crate) const DEVELOPMENT_METHODS: [&str; 10] = [
+    "rpc_methods",
+    "workstream.rpc_methods",
+    "workstream.sequencer.submitTransaction",
+    "workstream.sequencer.previewBlock",
+    "workstream.sequencer.getMempoolStatus",
+    "workstream.prover.getStatus",
+    "workstream.prover.getSupportedGuests",
+    "workstream.indexer.getEvents",
+    "workstream.indexer.getEventsByType",
+    "workstream.indexer.getStateRootAt",
+];
+
 #[async_trait::async_trait]
 pub(crate) trait LineEndpoint: Send + Sync + Clone + 'static {
     async fn line(&self, input: &str) -> JsonRpcResponse;
@@ -300,6 +317,7 @@ impl RpcServer {
         // The development socket is not a service identity. Deny new methods
         // by default rather than accidentally exporting an operator capability.
         match request.method.as_str() {
+            "rpc_methods" | "workstream.rpc_methods" => self.handle_request(&request).await,
             "workstream.sequencer.submitTransaction"
             | "workstream.sequencer.previewBlock"
             | "workstream.sequencer.getMempoolStatus"
@@ -325,6 +343,10 @@ impl RpcServer {
         params: Option<&Value>,
     ) -> std::result::Result<Value, RpcError> {
         match method {
+            "rpc_methods" | "workstream.rpc_methods" => Ok(json!({
+                "listener": "development",
+                "methods": DEVELOPMENT_METHODS,
+            })),
             "workstream.sequencer.submitTransaction" => {
                 let req = parse_params::<SubmitTxRequest>(params)?;
                 let resp = self
@@ -441,14 +463,12 @@ impl RpcServer {
             "workstream.indexer.getEvents" => {
                 let req = parse_params::<IndexGetEventsRequest>(params)?;
                 req.validate()?;
-                let events = self.indexer.events(req.block_number);
-                Ok(serde_json::to_value(events).map_err(rpc_encode)?)
+                events_with_decoded(self.indexer.events(req.block_number))
             }
             "workstream.indexer.getEventsByType" => {
                 let req = parse_params::<IndexGetEventsByTypeRequest>(params)?;
                 req.validate()?;
-                let events = self.indexer.events_by_type(&req.event_type);
-                Ok(serde_json::to_value(events).map_err(rpc_encode)?)
+                events_with_decoded(self.indexer.events_by_type(&req.event_type))
             }
             "workstream.indexer.getStateRootAt" => {
                 let req = parse_params::<IndexGetStateRootAtRequest>(params)?;
@@ -458,7 +478,7 @@ impl RpcServer {
             }
             _ => Err(RpcError::new(
                 RPC_ERROR_METHOD_NOT_FOUND,
-                format!("method not found: {method}"),
+                format!("method not found: {method}; call rpc_methods for discovery"),
             )),
         }
     }
@@ -476,6 +496,24 @@ impl RpcServer {
             }),
         }
     }
+}
+
+/// Serialize indexer events with the human-readable `decoded` payload
+/// attached for known event types (issue #189). Raw fields are unchanged.
+fn events_with_decoded(
+    events: Vec<&workstream_core::types::Event>,
+) -> std::result::Result<Value, RpcError> {
+    let mut values = Vec::with_capacity(events.len());
+    for event in events {
+        let mut value = serde_json::to_value(event).map_err(rpc_encode)?;
+        if let Some(decoded) = workstream_stf::decoded_event(event) {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("decoded".into(), decoded);
+            }
+        }
+        values.push(value);
+    }
+    Ok(Value::Array(values))
 }
 
 fn rpc_internal(e: &Error) -> RpcError {
@@ -564,7 +602,10 @@ mod tests {
             .await;
         let error = response.error.expect("error payload");
         assert_eq!(error.code, RPC_ERROR_METHOD_NOT_FOUND);
-        assert_eq!(error.message, "method not found: workstream.unknown.lookup");
+        assert_eq!(
+            error.message,
+            "method not found: workstream.unknown.lookup; call rpc_methods for discovery"
+        );
     }
 
     #[tokio::test]
@@ -652,6 +693,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn development_listener_discovers_methods_via_rpc_methods() {
+        let server = in_memory_server();
+        for method in ["rpc_methods", "workstream.rpc_methods"] {
+            let request = json!({"jsonrpc": "2.0", "id": 9, "method": method});
+            let response = server.handle_line(&request.to_string()).await;
+            assert!(response.error.is_none(), "{method}: {response:?}");
+            let result = response.result.expect("discovery result");
+            assert_eq!(result["listener"], "development");
+            let methods: Vec<&str> = result["methods"]
+                .as_array()
+                .expect("methods array")
+                .iter()
+                .filter_map(|m| m.as_str())
+                .collect();
+            assert_eq!(methods, DEVELOPMENT_METHODS.to_vec());
+            assert!(methods.contains(&"workstream.sequencer.previewBlock"));
+            assert!(!methods.contains(&"workstream.sequencer.buildBlock"));
+            assert!(!methods.contains(&"workstream.prover.proveBlock"));
+        }
+    }
+
+    #[tokio::test]
     async fn development_listener_serves_non_mutating_preview() {
         let server = in_memory_server();
         let request = json!({
@@ -702,12 +765,14 @@ mod tests {
     #[tokio::test]
     async fn rpc_indexer_get_events_returns_indexed_events() {
         let mut indexer = EventIndexer::new();
+        let account = H256::from_bytes([7u8; 32]);
+        let data = postcard::to_allocvec(&(workstream_stf::ActorRole::Sponsor, account)).unwrap();
         indexer.record(
             1,
             StateRoot::new(H256::ZERO, H256::ZERO),
             vec![Event {
                 event_type: "actor.registered".to_string(),
-                data: vec![1, 2],
+                data,
                 block_number: 1,
                 tx_index: 0,
             }],
@@ -729,6 +794,15 @@ mod tests {
         assert!(response.error.is_none());
         let result = response.result.expect("result payload");
         assert_eq!(result.as_array().map(Vec::len), Some(1));
+        let event = &result.as_array().unwrap()[0];
+        assert_eq!(event["decoded"]["role"], "sponsor");
+        assert_eq!(
+            event["decoded"]["account"],
+            format!("0x{}", H256::from_bytes([7u8; 32]).to_hex())
+        );
+        // Raw payload stays authoritative alongside the decode.
+        assert!(event["data"].is_array());
+        assert_eq!(event["event_type"], "actor.registered");
     }
 
     #[tokio::test]

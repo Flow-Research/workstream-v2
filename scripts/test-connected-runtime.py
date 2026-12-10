@@ -32,8 +32,9 @@ def start_postgres(directory, cleanup):
     with socket.socket() as reserve:
         reserve.bind(('127.0.0.1', 0))
         port = reserve.getsockname()[1]
+    # --locale=C: required on macOS, where the default locale makes initdb fail.
     subprocess.run([bindir / 'initdb', '-D', str(data), '-A', 'trust',
-                    '-U', 'postgres', '--no-instructions'],
+                    '-U', 'postgres', '--locale=C', '--no-instructions'],
                    check=True, capture_output=True)
     options = f"-k {sock} -c listen_addresses='' -p {port}"
     # pg_ctl's detached server inherits its stdout; capturing it would keep the
@@ -123,6 +124,10 @@ def run(directory, binaries, fixture, future_nonce):
         socket_dir, pg_port, psql = start_postgres(directory, cleanup)
         env['WORKSTREAM_JOBS_SOCKET'] = str(socket_dir)
         env['WORKSTREAM_JOBS_PORT'] = str(pg_port)
+        # The connected gateway serves indexer reads from the projection DB;
+        # without this the node runs projection-less and returns unavailable.
+        env['WORKSTREAM_PROJECTIONS_SOCKET'] = str(socket_dir)
+        env['WORKSTREAM_PROJECTIONS_PORT'] = str(pg_port)
 
         def sql(query):
             return subprocess.check_output(psql + ['-At', '-c', query], text=True).strip()
@@ -188,6 +193,26 @@ def run(directory, binaries, fixture, future_nonce):
         assert writer('Tip') == [1, tip['state_root']]
         assert rpc(receipt_method,lookup)['result']['status'] == 'Verified'
         print('Signed action included; worker proof present; independent node matched writer:', json.dumps(tip), flush=True)
+        # Discovery + connected read parity (issue #188).
+        discovered = rpc('rpc_methods')['result']
+        assert discovered['listener'] == 'connected'
+        for method in ('workstream.sequencer.previewBlock', 'workstream.indexer.getEvents',
+                       'workstream.indexer.getEventsByType', 'workstream.indexer.getStateRootAt'):
+            assert method in discovered['methods'], discovered
+        preview = rpc('workstream.sequencer.previewBlock',
+                      dict(version=1, api_version=1, max_txs=1))['result']
+        assert preview['preview'] is True
+        root = wait(lambda: (r if (r := rpc('workstream.indexer.getStateRootAt',
+                        dict(block_number=1))['result']) else None))
+        assert root['smt_root'] and root['mmr_root']
+        events = wait(lambda: (e if (e := rpc('workstream.indexer.getEvents',
+                        dict(cursor='', limit=10))['result'])['items'] else None))
+        event_type = events['items'][0]['event_type']
+        by_type = rpc('workstream.indexer.getEventsByType',
+                      dict(event_type=event_type, cursor='', limit=10))['result']
+        assert by_type['items'] and all(i['event_type'] == event_type for i in by_type['items'])
+        assert 'error' in rpc('workstream.indexer.getEventsByType', dict(cursor='', limit=10))
+        print(f'Connected discovery/preview/indexer parity: root@1 present, {len(events["items"])} event(s) of type {event_type}', flush=True)
         seq.kill()
         seq.wait()
         assert 'error' in submit() and verified() == tip

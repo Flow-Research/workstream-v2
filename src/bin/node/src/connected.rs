@@ -14,7 +14,7 @@ use std::{
 use workstream_core::{
     traits::{
         da::{DaClient, GetBlockRequest},
-        sequencer::SubmitTxRequest,
+        sequencer::{BlockHeaderDraft, BuildBlockRequest, SubmitTxRequest},
     },
     types::{Block, StateRoot},
     Error, Result, H256,
@@ -38,6 +38,36 @@ struct Gateway {
 
 fn default_page_limit() -> u64 {
     50
+}
+
+/// Methods served on the connected node listener, reported by `rpc_methods`
+/// discovery. Mirrors the development listener where read-only indexer
+/// queries exist; see `docs/rpc-methods.md` for the full matrix.
+pub(crate) const CONNECTED_METHODS: [&str; 12] = [
+    "rpc_methods",
+    "workstream.rpc_methods",
+    "workstream.sequencer.submitTransaction",
+    "workstream.sequencer.previewBlock",
+    "workstream.sequencer.getMempoolStatus",
+    "workstream.node.verifiedTip",
+    "workstream.node.getReceipt",
+    "workstream.indexer.getStatus",
+    "workstream.indexer.getPage",
+    "workstream.indexer.getEvents",
+    "workstream.indexer.getEventsByType",
+    "workstream.indexer.getStateRootAt",
+];
+
+/// Params for the `getEvents`/`getEventsByType` aliases: projection
+/// pagination without the redundant `kind` discriminator `getPage` needs.
+#[derive(Debug, Deserialize)]
+struct EventPageParams {
+    #[serde(default)]
+    cursor: String,
+    #[serde(default)]
+    event_type: String,
+    #[serde(default = "default_page_limit")]
+    limit: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,6 +101,50 @@ impl Gateway {
             .as_ref()
             .ok_or_else(|| Error::NotFound("projection is not configured".into()))?;
         Ok(serde_json::to_value(projection.status().await?)?)
+    }
+
+    /// Non-mutating candidate preview, forwarded to the writer over IPC.
+    async fn preview(&self, params: Option<Value>) -> Result<Value> {
+        let req: BuildBlockRequest = serde_json::from_value(params.unwrap_or(Value::Null))
+            .map_err(|_| Error::Validation("invalid preview request".into()))?;
+        req.validate()?;
+        let draft: BlockHeaderDraft =
+            ipc::call(&self.client, &self.writer, &Request::Preview(req.max_txs)).await?;
+        Ok(serde_json::to_value(draft)?)
+    }
+
+    /// Event page alias shared by the connected `getEvents` /
+    /// `getEventsByType` methods. Unlike the standalone indexer these use
+    /// projection pagination (`cursor`/`limit`, plus `event_type` filter);
+    /// see `docs/rpc-methods.md`.
+    async fn event_page(&self, params: Option<Value>, by_type: bool) -> Result<Value> {
+        let projection = self
+            .projection
+            .as_ref()
+            .ok_or_else(|| Error::NotFound("projection is not configured".into()))?;
+        let params: EventPageParams = serde_json::from_value(params.unwrap_or(Value::Null))
+            .map_err(|_| Error::Validation("invalid projection page request".into()))?;
+        if by_type && params.event_type.is_empty() {
+            return Err(Error::Validation(
+                "event_type is required for getEventsByType".into(),
+            ));
+        }
+        projection
+            .page("events", &params.cursor, &params.event_type, params.limit)
+            .await
+    }
+
+    async fn state_root_at(&self, params: Option<Value>) -> Result<Value> {
+        let projection = self
+            .projection
+            .as_ref()
+            .ok_or_else(|| Error::NotFound("projection is not configured".into()))?;
+        let block_number = params
+            .and_then(|p| p.get("block_number").cloned())
+            .and_then(|v| serde_json::from_value::<u64>(v).ok())
+            .ok_or_else(|| Error::Validation("expected block_number".into()))?;
+        let root = projection.state_root_at(block_number).await?;
+        Ok(serde_json::to_value(root)?)
     }
 
     async fn projection_page(&self, params: Option<Value>) -> Result<Value> {
@@ -114,11 +188,16 @@ impl LineEndpoint for Gateway {
                     ("2.0","workstream.sequencer.getMempoolStatus")=>ipc::call::<_,(u64,u64)>(&self.client,&self.writer,&Request::Queue).await.map(|(pending_count,size_bytes)|json!({"pending_count":pending_count,"size_bytes":size_bytes})).map_err(|_|(RPC_ERROR_INTERNAL,"writer unavailable")),
                     ("2.0","workstream.indexer.getStatus")=>self.projection_status().await.map_err(|e|match e {Error::NotFound(_)=>(RPC_ERROR_METHOD_NOT_FOUND,"projection unavailable"),Error::Validation(_)=>(RPC_ERROR_INVALID_PARAMS,"invalid projection request"),_=>(RPC_ERROR_INTERNAL,"projection unavailable")}),
                     ("2.0","workstream.indexer.getPage")=>self.projection_page(req.params).await.map_err(|e|match e {Error::NotFound(_)=>(RPC_ERROR_METHOD_NOT_FOUND,"projection unavailable"),Error::Validation(_)=>(RPC_ERROR_INVALID_PARAMS,"invalid projection request"),_=>(RPC_ERROR_INTERNAL,"projection unavailable")}),
+                    ("2.0","rpc_methods")|("2.0","workstream.rpc_methods")=>Ok(json!({"listener":"connected","methods":CONNECTED_METHODS})),
+                    ("2.0","workstream.sequencer.previewBlock")=>self.preview(req.params).await.map_err(|e|match e {Error::Validation(_)=>(RPC_ERROR_INVALID_PARAMS,"invalid preview request"),_=>(RPC_ERROR_INTERNAL,"writer unavailable")}),
+                    ("2.0","workstream.indexer.getEvents")=>self.event_page(req.params,false).await.map_err(|e|match e {Error::NotFound(_)=>(RPC_ERROR_METHOD_NOT_FOUND,"projection unavailable"),Error::Validation(_)=>(RPC_ERROR_INVALID_PARAMS,"invalid projection request"),_=>(RPC_ERROR_INTERNAL,"projection unavailable")}),
+                    ("2.0","workstream.indexer.getEventsByType")=>self.event_page(req.params,true).await.map_err(|e|match e {Error::NotFound(_)=>(RPC_ERROR_METHOD_NOT_FOUND,"projection unavailable"),Error::Validation(_)=>(RPC_ERROR_INVALID_PARAMS,"invalid projection request"),_=>(RPC_ERROR_INTERNAL,"projection unavailable")}),
+                    ("2.0","workstream.indexer.getStateRootAt")=>self.state_root_at(req.params).await.map_err(|e|match e {Error::NotFound(_)=>(RPC_ERROR_METHOD_NOT_FOUND,"projection unavailable"),Error::Validation(_)=>(RPC_ERROR_INVALID_PARAMS,"invalid projection request"),_=>(RPC_ERROR_INTERNAL,"projection unavailable")}),
                     ("2.0","workstream.node.getReceipt")=>match req.params.and_then(|p|p.get("tx_hash").cloned()).and_then(|v|serde_json::from_value::<H256>(v).ok()) {
                         None=>Err((RPC_ERROR_INVALID_PARAMS,"expected tx_hash")),
                         Some(id)=>{let height=self.included.read().await.get(&id).copied();if let Some(height)=height {Ok(json!({"tx_hash":id,"status":"Verified","height":height}))} else {ipc::call::<_,Receipt>(&self.client,&self.writer,&Request::Receipt(id)).await.map(|r|json!(r)).map_err(|_|(RPC_ERROR_INTERNAL,"writer unavailable"))}}
                     },
-                    ("2.0", _) => Err((RPC_ERROR_METHOD_NOT_FOUND, "unknown method")),
+                    ("2.0", _) => Err((RPC_ERROR_METHOD_NOT_FOUND, "unknown method; call rpc_methods for discovery or use /v1/events on the browser API")),
                     _ => Err((RPC_ERROR_INVALID_REQUEST, "unsupported JSON-RPC version")),
                 }
             }

@@ -1,39 +1,51 @@
 # Security audit configuration
 # See: https://rustsec.org/
+#
+# Every ignore MUST carry an exception header checked by
+# scripts/check-audit-exceptions.py in CI:
+#   # exception: id=RUSTSEC-XXXX-NNNN owner=<team-or-role> expires=YYYY-MM-DD trigger="<condition>"
+#   # applicability: <why this advisory does or does not affect this workspace>
+# Expired or malformed exceptions fail the Security Audit job.
 
 [advisories]
 # Ignore informational advisories for unmaintained transitive dependencies
 # that don't have security implications.
 ignore = [
-    # atomic-polyfill is unmaintained but used by heapless (via postcard).
-    # This is informational only, not a security vulnerability.
-    # Tracked: RUSTSEC-2023-0089
+    # exception: id=RUSTSEC-2023-0089 owner=security expires=2027-06-30 trigger="informational unmaintained advisory; revisit when heapless/postcard are upgraded"
+    # applicability: atomic-polyfill is unmaintained but used by heapless
+    # (via postcard). Informational only, not a security vulnerability.
     "RUSTSEC-2023-0089",
-    # rsa is pulled in transitively by the RISC Zero build tooling
-    # (risc0-build -> rzup) and is affected by the Marvin key-recovery timing
-    # sidechannel (RUSTSEC-2023-0071, medium). The fix requires rsa >=0.10, which
-    # the semver-compatible risc0 3.0.x build toolchain cannot adopt without a
-    # breaking zkVM upgrade; this workspace performs no RSA key operations itself.
+    # exception: id=RUSTSEC-2023-0071 owner=security expires=2027-06-30 trigger="risc0 4.x zkvm upgrade adopting rsa >=0.10"
+    # applicability: rsa is pulled in transitively by the RISC Zero build
+    # tooling (risc0-build -> rzup) and is affected by the Marvin
+    # key-recovery timing sidechannel (medium). The fix requires
+    # rsa >=0.10, which the semver-compatible risc0 3.0.x build toolchain
+    # cannot adopt without a breaking zkVM upgrade; this workspace
+    # performs no RSA key operations itself.
     "RUSTSEC-2023-0071",
-    # tracing-subscriber 0.2 is pulled in transitively by the RISC Zero proving
-    # stack (ark-groth16 -> ark-relations) and is affected by ANSI-escape sequence
-    # log poisoning (RUSTSEC-2025-0055). The fix requires tracing-subscriber
-    # >=0.3.20, which the pinned ark 0.5 proving dependencies cannot adopt.
+    # exception: id=RUSTSEC-2025-0055 owner=security expires=2027-06-30 trigger="ark 0.6+ proving stack adopting tracing-subscriber >=0.3.20"
+    # applicability: tracing-subscriber 0.2 is pulled in transitively by
+    # the RISC Zero proving stack (ark-groth16 -> ark-relations) and is
+    # affected by ANSI-escape sequence log poisoning. The fix requires
+    # tracing-subscriber >=0.3.20, which the pinned ark 0.5 proving
+    # dependencies cannot adopt.
     "RUSTSEC-2025-0055",
-    # age 0.12 depends unconditionally on hpke 0.12 with its "p256" feature,
-    # which pins elliptic-curve 0.13 / crypto-bigint 0.5. There is no patched
-    # 0.5.x release (the fix requires >=0.7.6, a semver-incompatible bump that
-    # age 0.12 cannot take). workstream-wallet only uses age's X25519 identity
-    # for recovery backups and performs no P-256 operations.
-    # Tracked: RUSTSEC-2026-0387
+    # exception: id=RUSTSEC-2026-0387 owner=wallet expires=2027-06-30 trigger="age bump adopting elliptic-curve >=0.7.6 line (age 0.13+)"
+    # applicability: age 0.12 depends unconditionally on hpke 0.12 with
+    # its "p256" feature, which pins elliptic-curve 0.13 / crypto-bigint
+    # 0.5. There is no patched 0.5.x release (the fix requires
+    # >=0.7.6, a semver-incompatible bump that age 0.12 cannot take).
+    # workstream-wallet only uses age's X25519 identity for recovery
+    # backups and performs no P-256 operations.
     "RUSTSEC-2026-0387",
-    # curve25519-dalek 4.1.3 remains only via x25519-dalek 2.0.1 (age 0.12, used
-    # for wallet recovery backups). RUSTSEC-2026-0620 requires dalek >=5.1.0,
-    # which x25519-dalek 2.x cannot adopt; the 5.x instance (ed25519-dalek) has
-    # been updated to 5.1.0. The flaw is in the AVX-512 backend (nightly +
-    # avx512ifma/avx512vl runtime selection on 4.x); the advisory states that
-    # x-only multiplication as used by x25519-dalek is unaffected, and this
-    # workspace builds on stable toolchains.
-    # Tracked: RUSTSEC-2026-0620
+    # exception: id=RUSTSEC-2026-0620 owner=wallet expires=2027-06-30 trigger="age bump adopting x25519-dalek 3.x / curve25519-dalek >=5.1.0"
+    # applicability: curve25519-dalek 4.1.3 remains only via
+    # x25519-dalek 2.0.1 (age 0.12, used for wallet recovery backups).
+    # RUSTSEC-2026-0620 requires dalek >=5.1.0, which x25519-dalek 2.x
+    # cannot adopt; the 5.x instance (ed25519-dalek) has been updated to
+    # 5.1.0. The flaw is in the AVX-512 backend (nightly +
+    # avx512ifma/avx512vl runtime selection on 4.x); the advisory states
+    # that x-only multiplication as used by x25519-dalek is unaffected,
+    # and this workspace builds on stable toolchains.
     "RUSTSEC-2026-0620",
 ]

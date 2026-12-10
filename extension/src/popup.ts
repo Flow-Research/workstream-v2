@@ -157,6 +157,49 @@ refreshBtn.addEventListener("click", async () => {
   }
 });
 
+// Vault controls (#174): create/unlock/lock only — the popup never sees
+// key material; the service worker owns the decrypted seed.
+const vaultStateEl = document.getElementById("vault-state") as HTMLSpanElement | null;
+const vaultAccountEl = document.getElementById("vault-account") as HTMLParagraphElement | null;
+const vaultPassEl = document.getElementById("vault-passphrase") as HTMLInputElement | null;
+
+async function refreshVaultStatus() {
+  if (!vaultStateEl) return;
+  try {
+    const response = await send<{ hasVault: boolean; unlocked: boolean; account?: string | null }>({
+      type: "vaultStatus",
+    });
+    vaultStateEl.textContent = response.unlocked ? "Unlocked" : response.hasVault ? "Locked" : "No vault";
+    if (vaultAccountEl) {
+      vaultAccountEl.textContent = response.account ? `Account ${response.account}` : "";
+    }
+  } catch {
+    vaultStateEl.textContent = "Unavailable";
+  }
+}
+
+async function vaultAction(type: "vaultCreate" | "vaultUnlock" | "vaultLock") {
+  const passphrase = vaultPassEl?.value ?? "";
+  if (type !== "vaultLock" && passphrase.length < 8) {
+    if (vaultStateEl) vaultStateEl.textContent = "Passphrase needs 8+ characters";
+    return;
+  }
+  try {
+    await send(type === "vaultLock" ? { type } : { type, passphrase });
+    if (vaultPassEl) vaultPassEl.value = "";
+  } catch (error) {
+    if (vaultStateEl) {
+      vaultStateEl.textContent = error instanceof Error ? error.message : "Vault error";
+    }
+  }
+  await refreshVaultStatus();
+}
+
+document.getElementById("vault-create")?.addEventListener("click", () => void vaultAction("vaultCreate"));
+document.getElementById("vault-unlock")?.addEventListener("click", () => void vaultAction("vaultUnlock"));
+document.getElementById("vault-lock")?.addEventListener("click", () => void vaultAction("vaultLock"));
+void refreshVaultStatus();
+
 const initialLoad = load();
 void hideLoader(1900);
 void initialLoad;

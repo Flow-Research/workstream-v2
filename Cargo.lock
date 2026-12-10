@@ -5699,7 +5699,7 @@ name = "workstream-sequencer"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "ed25519-dalek",
  "fs2",

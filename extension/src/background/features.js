@@ -31,11 +31,31 @@ async function vaultSigner(request) {
     error.code = "VAULT_LOCKED";
     throw error;
   }
-  const signed = await vaultFeature.vault.signTransaction(request.tx);
-  return {
-    signature: signed.signature.map((b) => b.toString(16).padStart(2, "0")).join(""),
+  // Grants passes the provider request ({method, params, account});
+  // build the unsigned transaction the vault signs (Rust-compatible).
+  const METHOD_TO_ACTION = {
+    workstream_createWorkItem: "ProjectCreate",
+    workstream_submitWork: "SubmissionCreate",
+  };
+  const actionType = METHOD_TO_ACTION[request.method] ?? request.method;
+  const payload =
+    request.params?.payload ??
+    Array.from(new TextEncoder().encode(JSON.stringify(request.params ?? {})));
+  const signed = await vaultFeature.vault.signTransaction({
+    chain_id: 1,
     account: request.account,
-    txBytes: signed.txBytes ?? Array.from(new TextEncoder().encode(JSON.stringify(signed))),
+    nonce: { key_id: 0, seq: request.params?.seq ?? 0 },
+    actions: [{ action_type: actionType, payload }],
+    fee: request.params?.fee ?? { payer: "Self_", asset_id: 0, max_fee: 1_000 },
+    auth: [],
+    signature: null,
+    public_key: null,
+  });
+  return {
+    signature: signed.signature,
+    public_key: signed.public_key,
+    account: request.account,
+    txBytes: Array.from(new TextEncoder().encode(JSON.stringify(signed))),
     txHash: `0x${request.id}`,
   };
 }
@@ -48,6 +68,10 @@ bootstrap.registerFeature(
     windows: chrome.windows,
     runtime: chrome.runtime,
     signer: vaultSigner,
+    accountProvider: async () =>
+      (await vaultFeature.vault.hasVault()) && (await vaultFeature.vault.isUnlocked())
+        ? vaultFeature.vault.account()
+        : "mock-account-1",
     onSigned: (request, result) => tracker.record({ request, result }),
   }),
 );

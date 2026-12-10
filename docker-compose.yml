@@ -102,7 +102,30 @@ services:
       WORKSTREAM_PROJECTIONS_PASSWORD_FILE: /identity/pg.password
     volumes: [ipc:/ipc, node-id:/identity:ro, jobs-socket:/var/run/postgresql:ro]
 
+  prometheus:
+    <<: *service
+    image: prom/prometheus:v3.5.0
+    command: [--config.file=/etc/prometheus/prometheus.yml]
+    volumes:
+      - ./config/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./config/prometheus-alerts.yml:/etc/workstream/prometheus-alerts.yml:ro
+    ports: ["9091:9090"]
+
+  grafana:
+    <<: *service
+    depends_on: {prometheus: {condition: service_started}}
+    image: grafana/grafana:12.2.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./config/grafana-provisioning:/etc/grafana/provisioning:ro
+      - ./config/grafana-dashboard.json:/var/lib/grafana/dashboards/workstream-stalls.json:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["3000:3000"]
+
 volumes:
+  grafana-data:
   jobs-data:
   jobs-socket:
   db-secrets:

@@ -98,6 +98,49 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
     await popup.reload();
     await expect(popup.locator("#vault-state")).toHaveText(/Unlocked/);
 
+    // --- Restore flow: export the encrypted blob, import into a fresh
+    // profile, unlock, and assert the account is unchanged. No plaintext
+    // seed crosses the extension boundary. ---
+    const backup = await popup.evaluate(async () =>
+      chrome.runtime.sendMessage({ type: "vaultExport" }),
+    );
+    expect(backup.ok).toBeTruthy();
+    expect(backup.backup).toBeTruthy();
+    expect(JSON.stringify(backup.backup)).not.toContain("11".repeat(32));
+    const restoreProfile = await mkdtemp(join(tmpdir(), "workstream-restore-"));
+    let restoreContext;
+    try {
+      restoreContext = await chromium.launchPersistentContext(restoreProfile, {
+        channel: "chromium",
+        headless: true,
+        args: [
+          `--disable-extensions-except=${extensionPath}`,
+          `--load-extension=${extensionPath}`,
+          "--ignore-certificate-errors",
+        ],
+      });
+      const restoreWorker =
+        restoreContext.serviceWorkers()[0] ??
+        (await restoreContext.waitForEvent("serviceworker"));
+      const restoreExt = (path) =>
+        `chrome-extension://${new URL(restoreWorker.url()).host}/${path}`;
+      const restorePopup = await restoreContext.newPage();
+      await restorePopup.goto(restoreExt("popup.html"));
+      const imported = await restorePopup.evaluate(async (blob) =>
+        chrome.runtime.sendMessage({ type: "vaultImport", backup: blob }), backup.backup,
+      );
+      expect(imported.ok).toBeTruthy();
+      await restorePopup.evaluate(async (passphrase) =>
+        chrome.runtime.sendMessage({ type: "vaultUnlock", passphrase }), PASSPHRASE);
+      await restorePopup.reload();
+      await expect(restorePopup.locator("#vault-account")).toHaveText(
+        await popup.locator("#vault-account").textContent(),
+      );
+    } finally {
+      await restoreContext?.close().catch(() => {});
+      await rm(restoreProfile, { recursive: true, force: true });
+    }
+
     // --- Provider page: connect -> approval popup -> approve ---
     const dapp = await context.newPage();
     await dapp.goto("about:blank");
@@ -165,10 +208,32 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
     const accounts = await dapp.evaluate(() => window.workstream.getAccounts());
     expect(accounts).toEqual([]);
 
-    // --- Popup tracker shows the submitted action --- (best-effort: the
-    // tracker submits via the API client; localnet may lag a tick)
+    // --- Verified receipt: the tracker submits through the #130 API and
+    // polls the receipt route. Wait until the API/localnet indexes it, then
+    // assert the popup shows a VERIFIED state and an explorer receipt link.
     await popup.reload();
     await expect(popup.locator("#status")).not.toHaveText(/Loading/);
+    let verified = false;
+    let lastItems = [];
+    for (let i = 0; i < 90 && !verified; i += 1) {
+      const listed = await popup.evaluate(async () =>
+        chrome.runtime.sendMessage({ type: "listTransactions" }),
+      ).catch(() => null);
+      const items = listed?.transactions ?? [];
+      lastItems = items;
+      for (const tx of items) {
+        if (tx.status !== "verified" && (tx.id || tx.requestId || tx.txHash)) {
+          await popup
+            .evaluate(async (id) => chrome.runtime.sendMessage({ type: "refreshTransaction", id }), tx.id ?? tx.requestId ?? tx.txHash)
+            .catch(() => {});
+        }
+      }
+      await popup.getByRole("button", { name: /refresh/i }).click().catch(() => {});
+      await popup.waitForTimeout(1000);
+      verified = await popup.locator(".badge-verified").count().then((n) => n > 0);
+    }
+    expect(verified, `approved action did not reach VERIFIED state; txs=${JSON.stringify(lastItems.map((t) => ({id:t.id,status:t.status,apiError:t.apiError,txHash:t.txHash})))}`).toBeTruthy();
+    await expect(popup.locator("a.tx-link")).toHaveCount(1);
   } catch (error) {
     console.error("localnet stack log (tail):\n", stackLog.slice(-4000));
     throw error;

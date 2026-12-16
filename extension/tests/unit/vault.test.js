@@ -133,3 +133,75 @@ test("signing refuses a draft for a different account", async () => {
   const foreign = { ...vector.unsigned_tx, account: Array(32).fill(9) };
   await assert.rejects(vault.signTransaction(foreign), /does not match/);
 });
+
+const AGE_IDENTITY = "AGE-SECRET-KEY-1WWJY24YFJ840L4WRDZPZCK6ZA98U0PN9MK5FC3Q4WE65D7NW5HQQMU49ZD";
+const AGE_RECIPIENT = "age1m5da6vzr5rt8kptux58zy5j6wefyzzw3vge4z2hzedyw3jl7ye7s2v4ulf";
+const AGE_SEED_HEX = "1111111111111111111111111111111111111111111111111111111111111111";
+const AGE_CIPHERTEXT_B64 = "YWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IFgyNTUxOSBJV3M1OE1peVdDRHdZSVpGQlJHaVNNMDZIM1dNbmJBQjhWVzYwdllVdFYwCmRybjQzRkpSZnBsWklEcGZ0b0p5cStXMmlCN1dCcXRsRG5LWEhESHdqNEUKLT4gSjwwODVLLWdyZWFzZSA5IFooOlIgJwo3c2RBczRVVC9NamRsU3Y0YWw5Z3hNRm0yK3phN1AvcUxyOXNPcTBQckltQUJsZFRvdC9XbWE0bTFIWDFlNVhOClpOZUh1Z3dsOEc3Qm1YRVhDRG55bkhremNJZ0hhTkV5V3dUbURkS1R3aGhCdmppcVhncFlhaDQzZTVXenZHVnkKCi0tLSA1anNtV3A1VS95MkVEV0lab3lhR1E1SkVodDc5MXdlYXBoOE9jRUZ6V2lFCmuISWlj1TFHUz1pTjNWSnAuvxG4eBbaHrGxZbERyCfDJmpRlt6xOihulzfipqgKP/dY6C1N//2KMXWcVsVWEjY=";
+
+function b64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+test("imports Rust-generated age backup and derives same account", async () => {
+  const { ageDecrypt } = await import("../../src/background/age.js");
+  const { ed25519PublicKey } = await import("../../src/background/ed25519.js");
+  const plain = await ageDecrypt(b64ToBytes(AGE_CIPHERTEXT_B64), AGE_IDENTITY);
+  assert.equal(Buffer.from(plain).toString("hex"), AGE_SEED_HEX);
+
+  // Derive expected account = sha256(ed25519_pubkey(seed)), same as vault.
+  const seed = Uint8Array.from(Buffer.from(AGE_SEED_HEX, "hex"));
+  const pub = await ed25519PublicKey(seed);
+  const hash = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", pub));
+  const expectedAccount = `0x${Buffer.from(hash).toString("hex")}`;
+
+  const vault = createVault({ storage: fakeStorage(), alarms: fakeAlarms() });
+  await vault.importAgeBackup({ ciphertextB64: AGE_CIPHERTEXT_B64, identity: AGE_IDENTITY, passphrase: "pilot-pass" });
+  assert.equal(await vault.isUnlocked(), false);
+  const { account } = await vault.unlock("pilot-pass");
+  assert.equal(account, expectedAccount);
+  // stable across unlocks
+  vault.lock();
+  const { account: account2 } = await vault.unlock("pilot-pass");
+  assert.equal(account2, expectedAccount);
+});
+
+test("exportAgeBackup is Rust-compatible (roundtrips via ageDecrypt) and importAgeBackup rejects bad inputs", async () => {
+  const { ageDecrypt, ageRecipientFromIdentity, ageEncrypt } = await import("../../src/background/age.js");
+  const seed = new Uint8Array(32).fill(0x11);
+  const vault = createVault({ storage: fakeStorage(), alarms: fakeAlarms() });
+  await vault.create("pilot-pass", seed);
+  const exported = await vault.exportAgeBackup();
+  const identity = (await vault.exportRecoveryIdentity()).identity;
+  assert.match(exported.recipient, /^age1[0-9a-z]+$/);
+  assert.equal(exported.recipient, await ageRecipientFromIdentity(identity));
+  const plain = await ageDecrypt(b64ToBytes(exported.ciphertextB64), identity);
+  assert.equal(Buffer.from(plain).toString("hex"), AGE_SEED_HEX);
+
+  // wrong identity
+  const other = createVault({ storage: fakeStorage(), alarms: fakeAlarms() });
+  await other.create("pilot-pass", new Uint8Array(32).fill(0x22));
+  const otherId = (await other.exportRecoveryIdentity()).identity;
+  await assert.rejects(ageDecrypt(b64ToBytes(exported.ciphertextB64), otherId), /no matching age identity|age header MAC mismatch|decryption failed/);
+
+  // tampered
+  const tampered = b64ToBytes(exported.ciphertextB64);
+  tampered[tampered.length - 5] ^= 1;
+  await assert.rejects(ageDecrypt(tampered, identity), /age payload decryption failed|header MAC mismatch|decryption failed/);
+
+  // oversize
+  await assert.rejects(ageDecrypt(new Uint8Array(5000), identity), /backup too large/);
+
+  // plaintext not 32 bytes
+  const recipient = await ageRecipientFromIdentity(identity);
+  const bad = await ageEncrypt(new Uint8Array(31), recipient);
+  const vault2 = createVault({ storage: fakeStorage(), alarms: fakeAlarms() });
+  await assert.rejects(vault2.importAgeBackup({ ciphertextB64: Buffer.from(bad).toString("base64"), identity, passphrase: "pilot-pass" }), /invalid age backup payload/);
+
+  // missing passphrase/identity
+  await assert.rejects(vault2.importAgeBackup({ ciphertextB64: exported.ciphertextB64, identity, passphrase: "short" }), /passphrase/);
+  await assert.rejects(vault2.importAgeBackup({ ciphertextB64: "", identity, passphrase: "pilot-pass" }), /missing/);
+});

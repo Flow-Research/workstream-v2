@@ -16,6 +16,12 @@
 
 import { ed25519PublicKey, ed25519Sign } from "./ed25519.js";
 import { encodeTransaction, txMessageHash } from "./postcard.js";
+import {
+  ageDecrypt,
+  ageEncrypt,
+  ageGenerateIdentity,
+  ageRecipientFromIdentity,
+} from "./age.js";
 
 export const VAULT_KEY = "vault";
 export const AUTO_LOCK_ALARM = "workstream-vault-autolock";
@@ -30,6 +36,19 @@ function fromHex(hex) {
   const clean = String(hex).replace(/^0x/, "");
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i += 1) out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  return out;
+}
+
+function toB64(bytes) {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function fromB64(b64) {
+  const bin = atob(String(b64));
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
   return out;
 }
 
@@ -54,6 +73,7 @@ export function createVault({ storage, alarms, subtle = globalThis.crypto?.subtl
   if (!subtle) throw new Error("WebCrypto subtle unavailable");
   let unlockedKey = null;
   let seedCache = null;
+  let identityCache = null; // age secret key string (AGE-SECRET-KEY-...)
 
   const readVault = async () => (await storage.get(VAULT_KEY))[VAULT_KEY] ?? null;
   const writeVault = async (value) => storage.set({ [VAULT_KEY]: value });
@@ -67,23 +87,29 @@ export function createVault({ storage, alarms, subtle = globalThis.crypto?.subtl
   function dropKey() {
     unlockedKey = null;
     seedCache = null;
+    identityCache = null;
     if (typeof alarms?.clear === "function") {
       // Best-effort: clearing may reject if the alarm does not exist.
       Promise.resolve(alarms.clear(AUTO_LOCK_ALARM)).catch(() => {});
     }
   }
 
-  async function encryptSeed(seed, passphrase) {
+  async function encryptSeed(seed, passphrase, ageIdentity) {
     const salt = globalThis.crypto.getRandomValues(new Uint8Array(16));
     const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
     const key = await deriveKey(subtle, passphrase, salt);
+    const payload = JSON.stringify({
+      v: 2,
+      seed: Array.from(seed),
+      ageIdentity,
+    });
     const ciphertext = await subtle.encrypt(
       { name: "AES-GCM", iv },
       key,
-      seed,
+      new TextEncoder().encode(payload),
     );
     return {
-      version: 1,
+      version: 2,
       kdf: "PBKDF2-SHA256",
       iterations: PBKDF2_ITERATIONS,
       salt: toHex(salt),
@@ -99,12 +125,24 @@ export function createVault({ storage, alarms, subtle = globalThis.crypto?.subtl
       fromHex(blob.salt),
       blob.iterations ?? PBKDF2_ITERATIONS,
     );
-    const plaintext = await subtle.decrypt(
+    const plaintext = new Uint8Array(await subtle.decrypt(
       { name: "AES-GCM", iv: fromHex(blob.iv) },
       key,
       fromHex(blob.ciphertext),
-    );
-    return { seed: new Uint8Array(plaintext), key };
+    ));
+    // v1 stored the raw 32-byte seed; v2 stores a JSON payload.
+    if (plaintext.length === 32) {
+      return { seed: plaintext, key, ageIdentity: null };
+    }
+    const parsed = JSON.parse(new TextDecoder().decode(plaintext));
+    if (!parsed || !Array.isArray(parsed.seed) || parsed.seed.length !== 32) {
+      throw new Error("invalid vault payload");
+    }
+    return {
+      seed: new Uint8Array(parsed.seed),
+      key,
+      ageIdentity: typeof parsed.ageIdentity === "string" ? parsed.ageIdentity : null,
+    };
   }
 
   return {
@@ -121,40 +159,120 @@ export function createVault({ storage, alarms, subtle = globalThis.crypto?.subtl
     /** Create a new vault from a fresh seed, or import an existing seed. */
     async create(passphrase, seedBytes) {
       const seed = seedBytes ?? globalThis.crypto.getRandomValues(new Uint8Array(32));
-      await writeVault(await encryptSeed(seed, passphrase));
+      if (!(seed instanceof Uint8Array) || seed.length !== 32) {
+        throw new Error("seed must be 32 bytes");
+      }
+      const age = await ageGenerateIdentity();
+      await writeVault(await encryptSeed(seed, passphrase, age.identity));
       unlockedKey = await deriveKey(subtle, passphrase, fromHex((await readVault()).salt));
       seedCache = seed;
+      identityCache = age.identity;
       scheduleAutoLock();
-      return { account: await this.account() };
+      return { account: await this.account(), ageRecipient: age.recipient };
     },
 
     async unlock(passphrase) {
       const blob = await readVault();
       if (!blob) throw new Error("no vault; create one first");
-      const { seed, key } = await decryptSeed(blob, passphrase);
+      const { seed, key, ageIdentity } = await decryptSeed(blob, passphrase);
       unlockedKey = key;
       seedCache = seed;
+      identityCache = ageIdentity;
+      // Migrate legacy v1 vaults to v2 (adds age identity) on unlock.
+      if (!ageIdentity) {
+        const age = await ageGenerateIdentity();
+        identityCache = age.identity;
+        await writeVault(await encryptSeed(seed, passphrase, age.identity));
+      }
       scheduleAutoLock();
-      return { account: await this.account() };
+      const ageRecipient = identityCache ? await ageRecipientFromIdentity(identityCache) : null;
+      return { account: await this.account(), ageRecipient };
     },
 
     lock() {
       dropKey();
     },
 
-    /** Portable backup: the encrypted storage blob (same account on restore). */
+    /**
+     * Portable backup. Returns a v2 envelope containing:
+     * - local: passphrase-encrypted vault blob (same-passphrase restore)
+     * - ageBackupB64: Rust-compatible age X25519 encrypted seed (backup.age)
+     * - ageRecipient: recipient the age backup is encrypted to
+     * The age identity is NOT exported (it remains only in the encrypted vault).
+     */
     async exportBackup() {
       const blob = await readVault();
       if (!blob) throw new Error("no vault to export");
-      return blob;
+      if (!seedCache || !identityCache) {
+        // Allow exporting local blob when locked? No - we need seed for age backup.
+        // Keep compatibility: if locked, return local blob only.
+        return blob.version === 1 ? blob : { version: 2, local: blob };
+      }
+      const recipient = await ageRecipientFromIdentity(identityCache);
+      const ageBytes = await ageEncrypt(seedCache, recipient);
+      return {
+        version: 2,
+        local: blob,
+        ageBackupB64: toB64(ageBytes),
+        ageRecipient: recipient,
+      };
     },
 
+    /** Export the age identity (secret). Only when unlocked; caller must store separately. */
+    async exportRecoveryIdentity() {
+      if (!identityCache) throw new Error("vault locked");
+      return { identity: identityCache, recipient: await ageRecipientFromIdentity(identityCache) };
+    },
+
+    /**
+     * Import a backup. Accepts:
+     * - v1 local passphrase vault blob (legacy)
+     * - v2 envelope with `local` passphrase vault blob
+     */
     async importBackup(blob) {
-      if (!blob || blob.version !== 1 || !blob.ciphertext) {
-        throw new Error("invalid backup blob");
+      if (!blob || typeof blob !== "object") throw new Error("invalid backup blob");
+      if (blob.version === 1 && blob.ciphertext) {
+        await writeVault(blob);
+        dropKey();
+        return;
       }
-      await writeVault(blob);
-      dropKey();
+      if (blob.version === 2 && blob.local && blob.local.ciphertext) {
+        await writeVault(blob.local);
+        dropKey();
+        return;
+      }
+      // Accept a raw age backup object only when it also carries a local vault for passphrase restore.
+      throw new Error("invalid backup blob");
+    },
+
+    /**
+     * Import a Rust-compatible age backup (backup.age bytes, base64) using an
+     * age identity (AGE-SECRET-KEY-...). The seed is decrypted, then stored in
+     * a new local passphrase vault.
+     */
+    async importAgeBackup({ ciphertextB64, identity, passphrase }) {
+      if (!passphrase || String(passphrase).length < 8) {
+        throw new Error("passphrase needs 8+ characters");
+      }
+      if (!identity || !ciphertextB64) throw new Error("missing age backup or identity");
+      const plaintext = await ageDecrypt(fromB64(ciphertextB64), String(identity).trim());
+      if (plaintext.length !== 32) throw new Error("invalid age backup payload");
+      const seed = new Uint8Array(plaintext);
+      const normalizedIdentity = String(identity).trim();
+      // Verify identity matches by re-encrypting roundtrip is unnecessary; decrypt succeeded.
+      await writeVault(await encryptSeed(seed, passphrase, normalizedIdentity));
+      unlockedKey = null;
+      seedCache = null;
+      identityCache = null;
+      return { imported: true };
+    },
+
+    /** Export Rust-compatible age backup bytes (base64). Requires unlocked vault. */
+    async exportAgeBackup() {
+      if (!seedCache || !identityCache) throw new Error("vault locked");
+      const recipient = await ageRecipientFromIdentity(identityCache);
+      const ageBytes = await ageEncrypt(seedCache, recipient);
+      return { ciphertextB64: toB64(ageBytes), recipient };
     },
 
     /** Account id for the seed: sha256(ed25519_pubkey) — matches Rust. */
@@ -211,7 +329,17 @@ export function createVaultFeature(options) {
   if (typeof alarms?.onAlarm?.addListener === "function") {
     alarms.onAlarm.addListener((alarm) => vault.onAlarm(alarm));
   }
-  const HANDLED = new Set(["vaultCreate", "vaultUnlock", "vaultLock", "vaultStatus", "vaultExport", "vaultImport"]);
+  const HANDLED = new Set([
+    "vaultCreate",
+    "vaultUnlock",
+    "vaultLock",
+    "vaultStatus",
+    "vaultExport",
+    "vaultImport",
+    "vaultExportAge",
+    "vaultImportAge",
+    "vaultExportIdentity",
+  ]);
   return {
     vault,
     onMessage(message, _sender, reply) {
@@ -248,6 +376,15 @@ export function createVaultFeature(options) {
             case "vaultImport":
               await vault.importBackup(message.backup);
               result = { imported: true };
+              break;
+            case "vaultExportAge":
+              result = await vault.exportAgeBackup();
+              break;
+            case "vaultImportAge":
+              result = await vault.importAgeBackup(message);
+              break;
+            case "vaultExportIdentity":
+              result = await vault.exportRecoveryIdentity();
               break;
           }
           reply({ ok: true, ...result });

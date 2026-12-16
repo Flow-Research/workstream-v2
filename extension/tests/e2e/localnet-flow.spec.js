@@ -132,6 +132,7 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
       expect(imported.ok).toBeTruthy();
       await restorePopup.evaluate(async (passphrase) =>
         chrome.runtime.sendMessage({ type: "vaultUnlock", passphrase }), PASSPHRASE);
+      await restorePopup.reload();
       await expect(restorePopup.locator("#vault-account")).toHaveText(
         await popup.locator("#vault-account").textContent(),
       );

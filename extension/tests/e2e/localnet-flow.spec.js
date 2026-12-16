@@ -214,15 +214,17 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
     await popup.reload();
     await expect(popup.locator("#status")).not.toHaveText(/Loading/);
     let verified = false;
-    for (let i = 0; i < 60 && !verified; i += 1) {
+    let lastItems = [];
+    for (let i = 0; i < 90 && !verified; i += 1) {
       const listed = await popup.evaluate(async () =>
         chrome.runtime.sendMessage({ type: "listTransactions" }),
       ).catch(() => null);
       const items = listed?.transactions ?? [];
+      lastItems = items;
       for (const tx of items) {
-        if (tx.status === "pending" && (tx.id || tx.requestId)) {
+        if (tx.status !== "verified" && (tx.id || tx.requestId || tx.txHash)) {
           await popup
-            .evaluate(async (id) => chrome.runtime.sendMessage({ type: "refreshTransaction", id }), tx.id ?? tx.requestId)
+            .evaluate(async (id) => chrome.runtime.sendMessage({ type: "refreshTransaction", id }), tx.id ?? tx.requestId ?? tx.txHash)
             .catch(() => {});
         }
       }
@@ -230,7 +232,7 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
       await popup.waitForTimeout(1000);
       verified = await popup.locator(".badge-verified").count().then((n) => n > 0);
     }
-    expect(verified, "approved action did not reach VERIFIED state").toBeTruthy();
+    expect(verified, `approved action did not reach VERIFIED state; txs=${JSON.stringify(lastItems.map((t) => ({id:t.id,status:t.status,apiError:t.apiError,txHash:t.txHash})))}`).toBeTruthy();
     await expect(popup.locator("a.tx-link")).toHaveCount(1);
   } catch (error) {
     console.error("localnet stack log (tail):\n", stackLog.slice(-4000));

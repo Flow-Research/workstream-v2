@@ -220,9 +220,9 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
       ).catch(() => null);
       const items = listed?.transactions ?? [];
       for (const tx of items) {
-        if (tx.status === "pending" && tx.txHash) {
+        if (tx.status === "pending" && (tx.id || tx.requestId)) {
           await popup
-            .evaluate(async (id) => chrome.runtime.sendMessage({ type: "refreshTransaction", id }), tx.txHash)
+            .evaluate(async (id) => chrome.runtime.sendMessage({ type: "refreshTransaction", id }), tx.id ?? tx.requestId)
             .catch(() => {});
         }
       }

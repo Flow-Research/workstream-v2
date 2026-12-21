@@ -20,6 +20,8 @@ const RUN = process.env.WORKSTREAM_E2E_LOCALNET === "1";
 const API_BASE = process.env.WORKSTREAM_E2E_API_BASE ?? "https://localhost:8443";
 const ROOT = resolve("..");
 const PASSPHRASE = "e2e-passphrase-176";
+// Manifest-pinned extension ID; the API CORS allowlist must contain this exact origin.
+const EXTENSION_ID = "kceihmiobchfkkjmcmehbbociojgadap";
 
 async function waitForExplorer(timeoutMs = 180_000) {
   const { execFileSync } = await import("node:child_process");
@@ -43,12 +45,20 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
   test.skip(!RUN, "set WORKSTREAM_E2E_LOCALNET=1 to run against a live localnet-native stack");
   test.setTimeout(300_000);
 
-  // Boot the native stack (no Docker). --no-seed: this test seeds itself.
+  // Boot the native stack (no Docker). The seed fixture registers the test
+  // vault account (seed 11 decimal / 0x0b) as a sponsor at nonce 0.
   const apiPort = new URL(API_BASE).port || "8443";
   const stack = spawn(
     "python3",
-    ["scripts/localnet-native.py", "--no-seed", "--api-port", apiPort],
-    { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] },
+    ["scripts/localnet-native.py", "--api-port", apiPort],
+    {
+      cwd: ROOT,
+      stdio: ["ignore", "pipe", "pipe"],
+      env: {
+        ...process.env,
+        WORKSTREAM_API_ORIGINS: `chrome-extension://${EXTENSION_ID}`,
+      },
+    },
   );
   let stackLog = "";
   stack.stdout.on("data", (d) => { stackLog += d; });
@@ -59,6 +69,15 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
   let context;
   try {
     await waitForExplorer();
+    // Wait until the seeded registration is verified before the wallet submits
+    // its own action; otherwise the wallet's tx can overtake nonce 0.
+    const seedDeadline = Date.now() + 180_000;
+    while (!stackLog.includes("Seeded tx:") && Date.now() < seedDeadline) {
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (!stackLog.includes("Seeded tx:")) {
+      throw new Error("sponsor registration fixture was not seeded");
+    }
     context = await chromium.launchPersistentContext(profile, {
       channel: "chromium",
       headless: true,
@@ -77,14 +96,14 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
     await popup.goto(ext("popup.html"));
     await expect(popup.getByRole("heading", { name: "WorkStream Wallet" })).toBeVisible();
 
-    // --- Vault: create (seed from the Rust vector: 0x11..) + unlock ---
-    // Drive the worker directly (popup drives the same messages): create
-    // with the fixed vector seed so the signed tx below is predictable.
+    // --- Vault: create (seed 11 decimal, matching connected_fixture) + unlock ---
+    // Drive the worker directly (popup drives the same messages): create with
+    // the same seed the seed fixture uses so the account is already a sponsor.
     const vaultResult = await popup.evaluate(async (passphrase) => {
       const created = await chrome.runtime.sendMessage({
         type: "vaultCreate",
         passphrase,
-        seed: Array(32).fill(0x11),
+        seed: Array(32).fill(11),
       });
       return created;
     }, PASSPHRASE);
@@ -181,7 +200,7 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
     const pendingRequest = await dapp.evaluate(async () =>
       window.workstream.request({
         method: "workstream_createWorkItem",
-        params: { chainId: "workstream-local-1", title: "e2e-fixture" },
+        params: { chainId: "workstream-local-1", title: "e2e-fixture", seq: 1 },
       }),
     );
     expect(pendingRequest.status).toBe("pending");
@@ -217,7 +236,7 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
     let lastItems = [];
     for (let i = 0; i < 90 && !verified; i += 1) {
       const listed = await popup.evaluate(async () =>
-        chrome.runtime.sendMessage({ type: "listTransactions" }),
+        chrome.runtime.sendMessage({ type: "getTransactions" }),
       ).catch(() => null);
       const items = listed?.transactions ?? [];
       lastItems = items;

@@ -29,6 +29,9 @@ import urllib.request
 
 
 def postgres_bin():
+    env = os.environ.get('WORKSTREAM_PG_BIN')
+    if env and all((Path(env) / tool).exists() for tool in ('initdb', 'pg_ctl', 'psql')):
+        return Path(env)
     patterns = ('/usr/lib/postgresql/*/bin', '/usr/local/opt/postgresql@*/bin',
                 '/opt/homebrew/opt/postgresql@*/bin')
     for pattern in patterns:
@@ -133,6 +136,8 @@ def main():
         subprocess.run(['bash', 'scripts/dev-service-identities.sh', str(pki)], check=True)
 
         env = {k: v for k, v in os.environ.items() if not k.startswith('WORKSTREAM_')}
+        # Allow exact-origin CORS for the unpacked extension in E2E runs.
+        env['WORKSTREAM_API_ORIGINS'] = os.environ.get('WORKSTREAM_API_ORIGINS', '')
         env['WORKSTREAM_RUNTIME_DIR'] = str(directory)
         data = directory / 'writer-data'
         data.mkdir(mode=0o700)

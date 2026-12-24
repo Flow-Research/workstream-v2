@@ -4,6 +4,7 @@ import { createGrantsFeature } from "./grants.js";
 import { createMockSigner } from "./mock-signer.js";
 import { createTrackerFeature, DEFAULT_API_BASE } from "./tracker.js";
 import { createVaultFeature } from "./vault.js";
+import { encodeString, fromHex } from "./postcard.js";
 
 // Add background features here. Feature modules call registerFeature with
 // their own handlers; the service-worker entry point stays unchanged.
@@ -40,10 +41,14 @@ async function vaultSigner(request) {
   const actionType = METHOD_TO_ACTION[request.method] ?? request.method;
   const payload =
     request.params?.payload ??
-    Array.from(new TextEncoder().encode(JSON.stringify(request.params ?? {})));
+    (actionType === "ProjectCreate"
+      ? Array.from(encodeString(request.params?.title ?? ""))
+      : Array.from(new TextEncoder().encode(JSON.stringify(request.params ?? {}))));
   const signed = await vaultFeature.vault.signTransaction({
     chain_id: 1,
-    account: request.account,
+    account: Array.isArray(request.account)
+      ? request.account
+      : Array.from(fromHex(request.account)),
     nonce: { key_id: 0, seq: request.params?.seq ?? 0 },
     actions: [{ action_type: actionType, payload }],
     fee: request.params?.fee ?? { payer: "Self_", asset_id: 0, max_fee: 1_000 },

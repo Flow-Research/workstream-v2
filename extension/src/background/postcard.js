@@ -73,6 +73,12 @@ function fromHex(hex) {
   return out;
 }
 
+/** Postcard-encode a Rust String: varint UTF-8 byte length followed by bytes. */
+export function encodeString(value) {
+  const bytes = Array.from(new TextEncoder().encode(String(value)));
+  return new Uint8Array([...varint(bytes.length), ...bytes]);
+}
+
 /** Postcard-encode a Transaction in serde field order (signature/public_key as given). */
 export function encodeTransaction(tx) {
   const out = [];

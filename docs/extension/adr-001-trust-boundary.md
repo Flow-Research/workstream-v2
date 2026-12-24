@@ -1,6 +1,8 @@
 # ADR 001: Extension trust boundary and pilot distribution
 
-Parent: #148. Status: proposed, with two open questions listed at the end.
+Parent: #148. Status: accepted for the unpacked pilot. Implementation and
+evidence are recorded in `docs/extension/pilot-install.md` and in PRs #192,
+#193, #234 and #235.
 
 ## Context
 
@@ -58,23 +60,24 @@ decision instead of signing twice.
 - A request ID is bound to a canonical hash of origin, account, chain, method
   and full params; reuse with different bytes fails as `REQUEST_ID_REUSE`.
 
-## Open questions for the owner
+## Settled decisions for the pilot
 
-1. **Pilot distribution:** unpacked extension only, or unlisted Chrome Web
-   Store? Unpacked keeps the pilot small but asks each user to enable developer
-   mode; an unlisted store listing gives updates but needs review time.
-2. **Idle auto-lock default:** what duration should the vault use before #174
-   implements it? This ADR does not pick one silently.
+1. **Pilot distribution:** unpacked extension only for #148. Update and reload
+   instructions are in `docs/extension/pilot-install.md`. An unlisted Chrome
+   Web Store listing is out of scope for the pilot.
+2. **Idle auto-lock default:** 15 minutes, implemented in #174 with
+   `chrome.alarms` in `extension/src/background/vault.js`; the derived key is
+   dropped on alarm, manual lock and worker restart.
 
 ## Accepted residual risks and owners
 
 | Risk | Owner | Treatment |
 |---|---|---|
-| Exact-origin CORS allowlist is empty by default; the extension origin must be added to `WORKSTREAM_API_ORIGINS` | #130 / pilot ops | PR #163 merged without the origin. No wildcard CORS, no API edits from the extension; operator config is still required |
+| Exact-origin CORS allowlist is empty by default; the extension origin must be added to `WORKSTREAM_API_ORIGINS` | #130 / pilot ops | PR #163 merged without the origin. No wildcard CORS, no API edits from the extension; operator config is still required. Pilot config verification steps: `docs/extension/pilot-cors.md` |
 | Sessions are in-process; a restart clears them and yields 401 | #130 / #175 | Tracker re-issues once and retries with the same `X-Request-Id` |
 | Browser API listener is loopback-only by default | #130 / pilot ops | Not an extension change; operator-managed cert/DNS if exposed |
 | TypeScript types are hand-mirrored from OpenAPI | #130 | Accepted for pilot, guarded by the schema-equality test |
 | No hosted browser conformance suite | #176 (release gate) | CI artifact from localnet E2E is the evidence |
-| Cross-language signing/backup vectors are not yet fixed | #131 | Comment posted on #131; #174 consumes those vectors |
+| Cross-language signing vectors fixed in `crates/workstream-wallet/testdata/signing-vector.json` | #131 / #174 | Extension verifies account, digest and signature byte-for-byte in `extension/tests/unit/vault.test.js` |
 | PR #163 is stacked on unmerged `roadmap/129-observability` | PR #163 | Process risk; rebase before merge |
 | Content script is declared for `<all_urls>` so the provider can be injected | #148 | Broad declarative access is accepted for the pilot; authority is still gated by per-origin grants and explicit approval |

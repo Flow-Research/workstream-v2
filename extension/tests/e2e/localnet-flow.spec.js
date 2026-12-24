@@ -94,7 +94,7 @@ test("connect, approve, sign, verify, decline and revoke against localnet", asyn
 
     const popup = await context.newPage();
     await popup.goto(ext("popup.html"));
-    await expect(popup.getByRole("heading", { name: "WorkStream Wallet" })).toBeVisible();
+    await expect(popup.locator("#welcome-title")).toHaveText("Welcome to your wallet");
 
     // --- Vault: create (seed 11 decimal, matching connected_fixture) + unlock ---
     // Drive the worker directly (popup drives the same messages): create with

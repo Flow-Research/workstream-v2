@@ -41,6 +41,15 @@ Cross-language vector: `crates/workstream-wallet/testdata/signing-vector.json`
 
 ## Evidence capture checklist (DoD 1, 2, 3, 4, 6)
 
+Stage screenshots locally outside the repo at
+`C:\Users\HomePC\Desktop\workstream-148-evidence\` (suggested names:
+`dod1-extensions.png`, `dod1-popup.png`,
+`dod2-profileA-create-export.png`,
+`dod2-profileB-import-same-address.png`, `dod3-grants-revoke.png`,
+`dod4-approval-fields.png`, `dod4-approve-reject.png`,
+`dod6-cors-ops-proof.png/txt`). Reference or attach them here / on PR #253
+only after review and approval; do not commit binary screenshots by accident.
+
 Follow `docs/extension/pilot-install.md` in a **fresh Microsoft Edge profile** with
 the pinned unpacked build (`extension/dist`, id
 `kceihmiobchfkkjmcmehbbociojgadap`, version in popup):

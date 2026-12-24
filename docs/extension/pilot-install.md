@@ -17,8 +17,7 @@ Parent: #148. Scope: unpacked Manifest V3 Chromium pilot wallet.
    `kceihmiobchfkkjmcmehbbociojgadap`. The id is pinned by the manifest key;
    a different id means a different build/key and invalidates the exact CORS
    origin below.
-4. Open the popup and confirm the heading `WorkStream Wallet` and version
-   shown in the popup/approval UI.
+4. Click the extension icon (or open `chrome-extension://kceihmiobchfkkjmcmehbbociojgadap/popup.html`) and confirm the full-screen wallet opens with the heading `WorkStream Wallet` and the version shown.
 
 ## Update
 
@@ -28,7 +27,7 @@ Parent: #148. Scope: unpacked Manifest V3 Chromium pilot wallet.
    retry the originating request.
 3. Re-check the extension id stays
    `kceihmiobchfkkjmcmehbbociojgadap` and the popup version increased as
-   expected.
+   expected. Open the wallet and confirm the new UI loads.
 
 ## Permissions and trust boundary
 
@@ -46,23 +45,23 @@ Parent: #148. Scope: unpacked Manifest V3 Chromium pilot wallet.
 
 ## Vault, backup and recovery
 
-1. Use **Create** in the popup with an 8+ character passphrase. The 32-byte
-   Ed25519 seed is encrypted at rest with PBKDF2-SHA256/AES-GCM in
-   `chrome.storage.local`; only the service worker holds the derived key while
-   unlocked.
-2. **Lock** drops the derived key immediately; the 15-minute idle alarm also
-   drops it. After a worker restart, unlock again with the passphrase.
-3. **Export** produces the portable encrypted backup blob (pilot envelope).
-   Store it outside the browser. It contains no plaintext seed.
-4. On a second profile, build/load the same pinned extension, then **Import**
-   the backup blob and unlock with the same passphrase. The account must match
-   the original; signing uses the Rust-compatible Ed25519 seed and
-   `sha256("WS:v1:tx:" || postcard(unsigned))` digest.
-5. If restoring from a Rust CLI `backup.age`, use the Rust recovery identity
-   path (`workstream-sign --backup backup.age`) or convert the seed into the
-   browser vault with a new passphrase; do not paste plaintext seeds into a
-   page or log. Cross-language vectors are in
-   `crates/workstream-wallet/testdata/signing-vector.json`.
+1. Open the wallet. On the welcome screen, enter a passphrase (8+ characters) and choose **Create new wallet**. (You can also choose **Import backup file** or **Continue without a wallet**.)
+2. After creating a wallet, the recovery screen appears: **Save or move your wallet**. Choose **Export backup** to download `workstream-wallet-backup.json` (encrypted backup envelope; no plaintext seed). Then choose **Continue to wallet**.
+3. The home screen shows your wallet status and wallet address when unlocked. **Lock wallet** drops the derived key immediately; the 15-minute idle alarm also drops it. After a worker restart, enter your passphrase and choose **Unlock wallet**.
+4. On a second fresh profile, build/load the same pinned extension, choose **Import backup file** (or use the home-screen import), select `workstream-wallet-backup.json`, then enter the same passphrase and unlock. The wallet address must match the original; signing uses the Rust-compatible Ed25519 seed and `sha256("WS:v1:tx:" || postcard(unsigned))` digest.
+5. If restoring from a Rust CLI `backup.age`, use the Rust recovery identity path (`workstream-sign --backup backup.age`) or convert the seed into the browser vault with a new passphrase; do not paste plaintext seeds into a page or log. Cross-language vectors are in `crates/workstream-wallet/testdata/signing-vector.json`.
+
+Security notes: the 32-byte Ed25519 seed is encrypted at rest with PBKDF2-SHA256/AES-GCM in `chrome.storage.local`; only the service worker holds the derived key while unlocked. Never store secrets in page scripts, content scripts, logs, or `chrome.storage.sync`.
+
+## Approving a website request
+
+When a website asks to connect or submit an action, an extension-owned window
+opens with a plain-language summary and five review fields: **Website**
+(origin), **Network** (chain), **Your wallet** (account), **Requested action**
+(decoded request), and **Request ID**. Choose **Approve** or **Reject**, or
+close the window to cancel. Nothing is signed without approval, and the popup
+lists approved actions as **Checking**, **Confirmed**, or **Declined** with a
+**View confirmation** link when a receipt is available.
 
 ## Verification
 

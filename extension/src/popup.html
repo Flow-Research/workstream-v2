@@ -1,9 +1,12 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>WorkStream Wallet</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   </head>
   <body>
     <div id="loader" class="loader" aria-hidden="true">
@@ -15,68 +18,225 @@
     </div>
 
     <div class="app-shell">
-      <div class="layout">
-        <main class="panel" aria-labelledby="app-title">
-          <header class="panel-header">
-            <div>
-              <div class="eyebrow">Pilot Wallet</div>
-              <h1 id="app-title" class="title">WorkStream Wallet</h1>
-              <p class="subtitle">Review tracked activity and receipt verification. Private keys and signing stay inside the service worker.</p>
+      <!-- WELCOME / ONBOARDING -->
+      <main id="screen-welcome" class="screen" aria-labelledby="welcome-title">
+        <div class="welcome-layout">
+          <section class="welcome-card ws-card" aria-labelledby="welcome-title">
+            <div class="welcome-brand">
+              <span class="brand-icon brand-icon-lg" aria-hidden="true">W</span>
+              <p class="brand-kicker">WorkStream</p>
+              <h1 id="welcome-title" class="welcome-title">Welcome to your wallet</h1>
+              <p class="section-sub welcome-sub">Create your wallet now, or import a backup to pick up where you left off.</p>
             </div>
-            <div class="version-chip">v<span id="version">0.0.0</span></div>
-          </header>
 
-          <div class="panel-body">
-            <div class="section-head">
-              <p class="section-title">Transaction activity</p>
-              <div class="status-pill" aria-live="polite">
-                <span class="status-dot" aria-hidden="true"></span>
-                <span id="status">Loading…</span>
+            <div class="vault-controls">
+              <label class="field-label" for="vault-passphrase">Wallet passphrase</label>
+              <input id="vault-passphrase" class="vault-input" type="password" autocomplete="current-password" aria-label="Wallet passphrase" placeholder="At least 8 characters" />
+              <p class="field-hint">Choose a passphrase you’ll remember — you’ll need it to unlock or restore this wallet.</p>
+              <div class="button-row">
+                <button id="vault-create" type="button" class="action-btn">
+                  Create new wallet
+                </button>
+                <button id="vault-unlock" type="button" class="action-btn action-btn-secondary">
+                  Unlock existing wallet
+                </button>
+              </div>
+              <p id="vault-message" class="inline-status" aria-live="polite"></p>
+            </div>
+
+            <div class="divider-row"><span>or</span></div>
+
+            <div class="import-block">
+              <input id="vault-import-file" type="file" accept="application/json,.json" class="sr-only" aria-label="Select backup file to import" />
+              <button id="vault-import" type="button" class="action-btn action-btn-secondary">
+                Import backup file
+              </button>
+              <p id="backup-status" class="inline-status" aria-live="polite"></p>
+            </div>
+
+            <div class="skip-block">
+              <p class="skip-label">Just want to look around?</p>
+              <button id="skip-setup" type="button" class="action-btn action-btn-ghost">
+                Continue without a wallet
+              </button>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- RECOVERY / BACKUP -->
+      <main id="screen-recovery" class="screen" aria-labelledby="recovery-title" hidden>
+        <div class="recovery-layout">
+          <section class="ws-card recovery-card">
+            <div class="card-heading">
+              <span class="section-icon small" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 19h14"/></svg>
+              </span>
+              <div>
+                <p class="eyebrow">Wallet created</p>
+                <h2 id="recovery-title" class="section-title section-title-lg">Save or move your wallet</h2>
+                <p class="section-sub">Export an encrypted backup, or import one on another browser profile and unlock with the same passphrase.</p>
               </div>
             </div>
 
-            <ul id="transactions" class="tx-list" aria-live="polite"></ul>
-
-            <div class="actions">
-              <button id="refresh" type="button" class="action-btn">Refresh verification</button>
+            <div class="recovery-steps">
+              <div class="recovery-step">
+                <span class="step-num">1</span>
+                <div>
+                  <p class="step-title">Export an encrypted backup</p>
+                  <p class="step-text">Save the backup file somewhere safe. It is protected by your passphrase.</p>
+                </div>
+              </div>
+              <div class="recovery-step">
+                <span class="step-num">2</span>
+                <div>
+                  <p class="step-title">Import on another browser</p>
+                  <p class="step-text">On a new profile, choose Import backup and unlock with the same passphrase to get the same wallet address.</p>
+                </div>
+              </div>
             </div>
-          </div>
-        </main>
 
-        <aside class="panel side-panel" aria-label="Security overview">
-          <p class="side-title">Security overview</p>
-
-          <div class="info-card">
-            <h3>Trust boundary</h3>
-            <ul class="info-list">
-              <li>Signing stays in the extension service worker.</li>
-              <li>Pages only get approved provider responses.</li>
-              <li>Every action needs an explicit origin grant.</li>
-            </ul>
-          </div>
-
-          <div class="info-card">
-            <h3>Pilot status</h3>
-            <div class="kv"><span>Signer</span><span id="vault-state">Locked</span></div>
-            <div class="kv"><span>Storage</span><span>Encrypted local vault</span></div>
-            <div class="kv"><span>Verification</span><span>API receipt</span></div>
-            <div class="vault-controls">
-              <input id="vault-passphrase" type="password" autocomplete="current-password" aria-label="Vault passphrase" placeholder="Passphrase" />
-              <button id="vault-create" type="button" class="action-btn">Create vault</button>
-              <button id="vault-unlock" type="button" class="action-btn">Unlock</button>
-              <button id="vault-lock" type="button" class="action-btn">Lock</button>
-              <p id="vault-account" class="vault-account" aria-live="polite"></p>
+            <div class="button-row">
+              <button id="vault-export" type="button" class="action-btn">
+                Export backup
+              </button>
             </div>
+            <p id="backup-status-recovery" class="inline-status" aria-live="polite"></p>
+
+            <div class="recovery-footer">
+              <button id="recovery-continue" type="button" class="action-btn action-btn-secondary">
+                Continue to wallet
+              </button>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- HOME -->
+      <main id="screen-home" class="screen" aria-labelledby="app-title">
+        <header class="app-header">
+          <div class="brand-row">
+            <div>
+              <p class="brand-kicker">Workstream</p>
+              <h1 id="app-title" class="app-title" aria-label="WorkStream Wallet">your wallet</h1>
+            </div>
+            <span class="version-chip">v<span id="version">0.0.0</span></span>
+          </div>
+          <p class="app-intro">Approve actions from websites safely. Your secret key stays inside this extension.</p>
+        </header>
+
+        <div class="home-layout">
+          <div class="home-left">
+            <section class="address-card" aria-label="Wallet address and status">
+              <div class="address-top">
+                <span class="address-label">Your wallet address</span>
+                <span class="address-status" id="vault-state">No wallet yet</span>
+              </div>
+              <div class="address-row">
+                <p id="vault-account" class="address-value" aria-live="polite">Create a wallet to see your address</p>
+                <button id="copy-address" type="button" class="action-btn copy-btn" aria-label="Copy wallet address" title="Copy wallet address" disabled>
+                  <span class="copy-label">Copy</span>
+                </button>
+              </div>
+              <div class="address-meta">
+                <span>Encrypted on this device</span>
+                <span>Auto-locks when idle</span>
+              </div>
+            </section>
+
+            <section class="ws-card" aria-labelledby="wallet-section-title">
+              <div class="card-heading">
+                <span class="section-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h13A2.5 2.5 0 0 1 21 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 16.5v-9Z"/><path d="M16 12h2.5"/></svg>
+                </span>
+                <div>
+                  <h2 id="wallet-section-title" class="section-title">Your wallet</h2>
+                  <p class="section-sub">Unlock your wallet to approve actions. Lock it when you’re done.</p>
+                </div>
+              </div>
+
+              <div class="vault-controls">
+                <label class="field-label" for="vault-passphrase-home">Wallet passphrase</label>
+                <input id="vault-passphrase-home" class="vault-input" type="password" autocomplete="current-password" aria-label="Wallet passphrase" placeholder="Enter your passphrase" />
+                <div class="button-row">
+                  <button id="vault-create-home" type="button" class="action-btn action-btn-secondary">
+                    Create wallet
+                  </button>
+                  <button id="vault-unlock-home" type="button" class="action-btn">
+                    Unlock wallet
+                  </button>
+                  <button id="vault-lock" type="button" class="action-btn action-btn-secondary">
+                    Lock wallet
+                  </button>
+                </div>
+                <p id="vault-message-home" class="inline-status" aria-live="polite"></p>
+              </div>
+
+              <div class="backup-block">
+                <div class="backup-heading">
+                  <span class="section-icon small" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 11 5 5 5-5"/><path d="M5 19h14"/></svg>
+                  </span>
+                  <h3>Save or move your wallet</h3>
+                </div>
+                <p class="section-sub">Export an encrypted backup, or import one on another browser profile and unlock with the same passphrase.</p>
+                <div class="button-row">
+                  <button id="vault-export-home" type="button" class="action-btn action-btn-secondary">
+                    Export backup
+                  </button>
+                  <input id="vault-import-file-home" type="file" accept="application/json,.json" class="sr-only" aria-label="Select backup file to import" />
+                  <button id="vault-import-home" type="button" class="action-btn action-btn-secondary">
+                    Import backup
+                  </button>
+                </div>
+                <p id="backup-status-home" class="inline-status" aria-live="polite"></p>
+              </div>
+            </section>
           </div>
 
-          <div class="info-card">
-            <h3>Before approving</h3>
-            <p>Check the origin, chain, account, and decoded action. Reject anything you do not recognize.</p>
+          <div class="home-right">
+            <section class="ws-card" aria-labelledby="activity-section-title">
+              <div class="card-heading">
+                <span class="section-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h3l2.5-6 5 12 2.5-6H20"/></svg>
+                </span>
+                <div>
+                  <h2 id="activity-section-title" class="section-title">Recent activity</h2>
+                  <p class="section-sub">Actions you approve from websites appear here with their confirmation status.</p>
+                </div>
+              </div>
+
+              <div class="section-head">
+                <div class="status-pill" aria-live="polite">
+                  <span id="status">Loading...</span>
+                </div>
+                <button id="refresh" type="button" class="action-btn action-btn-secondary">
+                  Refresh status
+                </button>
+              </div>
+
+              <ul id="transactions" class="tx-list" aria-live="polite"></ul>
+            </section>
+
+            <section class="ws-card safety-card" aria-labelledby="safety-section-title">
+              <div class="card-heading">
+                <span class="section-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z"/><path d="m9.5 12 1.8 1.8 3.7-4"/></svg>
+                </span>
+                <h2 id="safety-section-title" class="section-title">Before you approve</h2>
+              </div>
+              <ul class="info-list">
+                <li><span class="list-icon" aria-hidden="true"></span><span>Check the website name matches what you expected.</span></li>
+                <li><span class="list-icon" aria-hidden="true"></span><span>Read the plain-language summary and action details.</span></li>
+                <li><span class="list-icon" aria-hidden="true"></span><span>If anything looks wrong, choose Reject or close the window.</span></li>
+              </ul>
+            </section>
           </div>
-        </aside>
-      </div>
+        </div>
+      </main>
     </div>
 
     <script type="module" src="./popup.ts"></script>
   </body>
 </html>
+
